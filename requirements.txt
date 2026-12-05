@@ -1,0 +1,7 @@
+requests>=2.31
+numpy>=1.26
+pandas>=2.1
+pdfplumber>=0.11
+pyyaml>=6.0
+nba_api>=1.4
+pytest>=8.0
