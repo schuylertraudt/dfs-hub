@@ -553,7 +553,8 @@ def _athlete_id(ath: dict):
 
 
 def _pattern_of(url: str) -> str:
-    return re.sub(r"\d{4}-\d{2}-\d{2}", "{YYYY-MM-DD}", re.sub(r"_(\d{2})(_\d{2})?(AM|PM)", r"_{hh}\2{AMPM}", url))
+    url = re.sub(r"_(\d{2})(_\d{2})?(AM|PM)", lambda m: "_{hh}" + ("_{mm}" if m.group(2) else "") + "{AMPM}", url)
+    return re.sub(r"\d{4}-\d{2}-\d{2}", "{YYYY-MM-DD}", url)
 
 
 def report(results: list[Result], ctx: dict) -> str:
