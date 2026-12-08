@@ -1,0 +1,24 @@
+# DraftKings NFL Snake Draft - Classic (full slate).
+# Every value below is a placeholder until checked against the live contest page.
+# Set verified: true once done; until then every build carries a warning in meta.json.
+name: nfl_snake_classic
+label: NFL Snake Classic
+verified: false
+format: classic
+scoring: dk_nfl                      # contests/scoring/dk_nfl.yaml
+
+pod_size: 6                          # VERIFY_FROM_CONTEST_PAGE
+rounds: 8                            # VERIFY_FROM_CONTEST_PAGE (= slots + bench)
+positions_included: [QB, RB, WR, TE] # VERIFY_FROM_CONTEST_PAGE (DST/K excluded?)
+slots:                               # VERIFY_FROM_CONTEST_PAGE
+  - {name: QB, eligible: [QB]}
+  - {name: RB, eligible: [RB]}
+  - {name: RB, eligible: [RB]}
+  - {name: WR, eligible: [WR]}
+  - {name: WR, eligible: [WR]}
+  - {name: WR, eligible: [WR]}
+  - {name: TE, eligible: [TE]}
+  - {name: FLEX, eligible: [RB, WR, TE]}
+bench: 0                             # VERIFY_FROM_CONTEST_PAGE
+lineup_mode: best_ball               # VERIFY_FROM_CONTEST_PAGE (best_ball | fixed); moot with bench 0
+max_per_position: {}                 # VERIFY_FROM_CONTEST_PAGE (explicit caps, if the page lists any)

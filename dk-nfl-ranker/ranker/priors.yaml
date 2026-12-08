@@ -88,3 +88,9 @@ sim:
 field:
   adp_noise_sd: 3.0
   top_percentile: 0.01
+
+# --- DST points allowed -------------------------------------------------------
+# Points allowed ~ Normal(def_pa projection, sd), clipped at 0, for the
+# expected bracket score and for simulation.
+dst:
+  points_allowed_sd: 9.5

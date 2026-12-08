@@ -1,0 +1,41 @@
+# DraftKings NFL scoring. Offense values are the spec's DK classic defaults.
+# Keys are the canonical stat names from ranker/normalize.py (STAT_COLUMNS).
+linear:
+  pass_yds: 0.04
+  pass_td: 4
+  pass_int: -1
+  rush_yds: 0.1
+  rush_td: 6
+  rec: 1
+  rec_yds: 0.1
+  rec_td: 6
+  fumbles_lost: -1        # derived: fumbles x priors.stats.fumble_lost_rate
+  two_pt: 2
+  ret_td: 6               # VERIFY_FROM_CONTEST_PAGE (DK: punt/kick/FG return TD)
+  # Kicker (only scored if a contest includes K). FP projects made FGs without
+  # distance; 3.5 approximates DK's 3 (0-39) / 4 (40-49) / 5 (50+) mix.
+  fg: 3.5                 # VERIFY_FROM_CONTEST_PAGE
+  xp: 1                   # VERIFY_FROM_CONTEST_PAGE
+  # Team defense (only scored if a contest includes DST).
+  dst_sack: 1             # VERIFY_FROM_CONTEST_PAGE
+  dst_int: 2              # VERIFY_FROM_CONTEST_PAGE
+  dst_fr: 2               # VERIFY_FROM_CONTEST_PAGE
+  dst_td: 6               # VERIFY_FROM_CONTEST_PAGE
+  dst_ret_td: 6           # VERIFY_FROM_CONTEST_PAGE
+  dst_safety: 2           # VERIFY_FROM_CONTEST_PAGE
+
+# Yardage bonuses: applied to simulated yardage (Phase 3), never to the mean.
+bonuses:
+  - {stat: pass_yds, threshold: 300, points: 3}
+  - {stat: rush_yds, threshold: 100, points: 3}
+  - {stat: rec_yds, threshold: 100, points: 3}
+
+# DST points-allowed brackets (inclusive upper bounds). VERIFY_FROM_CONTEST_PAGE
+dst_points_allowed:
+  - {max: 0, points: 10}
+  - {max: 6, points: 7}
+  - {max: 13, points: 4}
+  - {max: 20, points: 1}
+  - {max: 27, points: 0}
+  - {max: 34, points: -1}
+  - {max: 999, points: -4}
