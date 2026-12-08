@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>DK Ranker</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="top">
+  <select id="slate" aria-label="Slate"></select>
+  <nav id="tabs">
+    <button data-view="pre" class="on">Pre-rank</button>
+    <button data-view="live">Live draft</button>
+  </nav>
+</header>
+<div id="banners"></div>
+<main>
+  <section id="pre" class="view on">
+    <div class="bar">
+      <div class="chips" data-for="pre"></div>
+      <button id="copy" class="small">Copy list</button>
+    </div>
+    <ol id="prelist" class="list"></ol>
+  </section>
+  <section id="live" class="view">
+    <div id="draftctl" class="bar">
+      <label>My slot <select id="myslot"></select></label>
+      <label>Pod <select id="podsize"></select></label>
+      <button id="undo" class="small">Undo</button>
+      <button id="reset" class="small danger">Reset</button>
+    </div>
+    <div id="status"></div>
+    <div id="roster"></div>
+    <div class="bar">
+      <input id="q" type="search" placeholder="Search players" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="bar"><div class="chips" data-for="live"></div></div>
+    <ol id="livelist" class="list"></ol>
+    <details id="takenbox"><summary>Taken</summary><ol id="takenlist" class="list compact"></ol></details>
+  </section>
+</main>
+<footer id="foot"></footer>
+<script src="app.js"></script>
+</body>
+</html>
