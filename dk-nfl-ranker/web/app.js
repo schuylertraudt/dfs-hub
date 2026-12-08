@@ -233,7 +233,9 @@ function liveEval() {
       res.set(j, { p, delta: p - baseline });
     }
   }
+  const ta = performance.now();
   const av = availability(avail, cur, nextMine, after[0]);
+  st.availMs = performance.now() - ta;
   st.lastMs = performance.now() - t0;
   return { res, baseline, cur, nextMine, after, av, done, rosterCols, mine };
 }
@@ -246,22 +248,31 @@ function availability(avail, cur, nextMine, following) {
   if (target == null) return out;
   const n = nextMine === cur ? Math.max(0, target - cur - 1) : target - cur;   // opponent picks before target
   const sd = st.meta.field_model.adp_noise_sd;
-  const A = avail.length;
-  const cnt = new Float64Array(A);
-  const keys = new Float64Array(A), sorted = new Float64Array(A), adp = new Float64Array(A);
-  for (let a = 0; a < A; a++) adp[a] = P[avail[a]].field_adp;
   if (n <= 0) { avail.forEach((j) => out.set(j, 1)); return out; }
-  if (n >= A) { avail.forEach((j) => out.set(j, 0)); return out; }
+  if (n >= avail.length) { avail.forEach((j) => out.set(j, 0)); return out; }
+  // Only players near the pick range can be among the n smallest noisy ADPs. Anyone whose ADP is
+  // more than 8 sd past the n-th smallest ADP survives with probability ~1 and is skipped.
+  const adps = avail.map((j) => P[j].field_adp).sort((x, y) => x - y);
+  const reach = adps[n - 1] + 8 * sd;
+  const live = avail.filter((j) => P[j].field_adp <= reach);
+  avail.forEach((j) => out.set(j, 1));
+  const A = live.length;
+  const cnt = new Float64Array(A), keys = new Float64Array(A), sorted = new Float64Array(A), adp = new Float64Array(A);
+  for (let a = 0; a < A; a++) adp[a] = P[live[a]].field_adp;
   for (let m = 0; m < AVAIL_MC; m++) {
-    for (let a = 0; a < A; a++) keys[a] = adp[a] + sd * gauss();
+    for (let a = 0; a < A; a += 2) {         // Box-Muller, both outputs
+      let u = 0; while (u === 0) u = Math.random();
+      const r = sd * Math.sqrt(-2 * Math.log(u)), th = 2 * Math.PI * Math.random();
+      keys[a] = adp[a] + r * Math.cos(th);
+      if (a + 1 < A) keys[a + 1] = adp[a + 1] + r * Math.sin(th);
+    }
     sorted.set(keys); sorted.sort();
     const cut = sorted[n - 1];               // the n smallest keys go to opponents (roster limits ignored)
     for (let a = 0; a < A; a++) if (keys[a] > cut) cnt[a]++;
   }
-  avail.forEach((j, a) => out.set(j, cnt[a] / AVAIL_MC));
+  live.forEach((j, a) => out.set(j, cnt[a] / AVAIL_MC));
   return out;
 }
-function gauss() { let u = 0, v = 0; while (u === 0) u = Math.random(); while (v === 0) v = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
 
 // ------------------------------------------------------------------ rendering helpers
 function posTag(p) { return `<span class="pos ${esc(p.position)}">${esc(p.position)}</span>`; }
@@ -448,6 +459,8 @@ function renderBanners() {
     const w = (m.freshness_warnings || []).slice(-1)[0];
     b.appendChild(el('div', 'b-bad', 'Stale data: ' + esc(w ? w.message : 'last refresh failed')));
   }
+  const ageH = (Date.now() - Date.parse(m.built_utc)) / 3.6e6;
+  if (!m.stale && ageH > 48 && !(m.slate.lock_ts && now >= m.slate.lock_ts)) b.appendChild(el('div', 'b-warn', `Last build ${Math.round(ageH)} h ago.`));
   if (!m.contest.verified) b.appendChild(el('div', 'b-warn', 'Contest settings not verified against the DK contest page.'));
   if (m.slate.lock_ts && now < m.slate.lock_ts) b.appendChild(el('div', 'b-info', `Locks ${new Date(m.slate.lock_ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`));
 }

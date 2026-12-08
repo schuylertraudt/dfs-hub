@@ -61,6 +61,42 @@ Local preview: `python -m scripts.dev_server --port 8000`, then open `http://127
   - Only the top 40 legal players by pre_rank, plus search hits, are scored; the rest are listed greyed with their pre_rank. "no slot" means adding the player would make the roster illegal.
   - `avail N%` = P(player still available at your next pick; if you are on the clock, at your following pick). It comes from 300 noisy-ADP drafts and ignores opponents' roster needs.
   - `STK` marks a QB teammate. `BB` marks a bring-back: a player on the opponent of a QB you've already stacked.
-- **Measured (Chromium, 390x844):**
-  - Main slate (248 players x 5000 sims): sims load in 0.5-0.7 s from localhost.
-  - Tap-to-render takes 56-187 ms with the CPU throttled 4x and about 6-40 ms unthrottled.
+- **Measured (Chromium, 390x844), main slate (339 players x 5000 sims):**
+  - Sims load in 0.8-0.9 s from localhost; the gzipped `sims.bin` is 1.95 MB.
+  - Tap-to-render takes 50-157 ms with the CPU throttled 4x (one outlier at 212 ms in 48 taps).
+
+## Phase 6: deployment
+
+`sudo deploy/setup.sh --domain draft.example.com --tls --email you@example.com` on a Debian/Ubuntu VPS.
+
+What it does:
+- Installs nginx, python3-venv, cron, logrotate and tzdata (plus certbot with `--tls`).
+- Creates the system user `dkr`, rsyncs the code to `/opt/dk-nfl-ranker` and installs the venv.
+- Prompts for `FP_API_KEY` and writes it to `APP/.env` (mode 600, owner `dkr`). That file is outside the served directories.
+- Prompts for the basic-auth password (bcrypt, saved to `/etc/nginx/dk-nfl-ranker.htpasswd`).
+- Installs the nginx site from `deploy/nginx.conf`, the crontab and the logrotate config.
+- Runs a first build.
+
+Rerunning it deploys a new version. The key, the password, `out/`, `data/` and the certbot TLS edits are kept.
+
+**Schedule (US Eastern):** Wed 18:00, Thu 16:00, Fri 20:00, Sun 09:00, Sun 11:00.
+- The schedule lives in `ranker/schedule.py`. Cron only ticks: `*/15 * * * * python -m ranker.schedule`. Each tick builds if a scheduled time passed less than 60 minutes ago and that run hasn't succeeded yet.
+- DST and the server's timezone don't matter.
+- A failed run is retried on later ticks, up to 4 attempts.
+- A slate whose first game has kicked off is not rebuilt.
+- Log: `APP/logs/build.log`. To see upcoming runs: `python -m ranker.schedule --next`. To build now: `python -m ranker.schedule --force`.
+
+**Failure handling:**
+- **FantasyPros failure** (HTTP errors after retries, validation errors): nothing is rebuilt and the last good builds stay published. Each one gets `stale: true` and a freshness warning, which the page shows as a red banner.
+- **Any other build exception:** handled the same way, with the message `build error: ...`.
+- **Old builds:** the page shows a warning when an unlocked slate's build is more than 48 h old.
+
+**Retention:** after a successful build, slates that locked more than 10 days ago and raw API snapshots older than 60 days are deleted.
+
+**nginx** (`deploy/nginx.conf`):
+- Serves `web/` at `/` and `out/` at `/data/`, with basic auth on every path.
+- gzip covers JSON, JS, CSS and `.bin`.
+- `Cache-Control: no-cache`, so the browser revalidates against the ETag and gets a 304 when the file is unchanged.
+- Denies dotfiles: `.staging-*` build directories and temp files.
+- Sets a strict CSP (`'self'` only) plus nosniff, `X-Frame-Options: DENY` and no-referrer headers.
+- Without `--tls` the password is sent in clear text.

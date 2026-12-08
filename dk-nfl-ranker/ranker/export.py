@@ -80,9 +80,11 @@ def publish_slate(out_root: Path, name: str, players: pd.DataFrame, points: np.n
         except (ValueError, KeyError, TypeError):
             prev = {}
     players = players.copy()
-    players["prev_pre_rank"] = [prev.get(int(i)) for i in players.index]
-    players["rank_change"] = [None if p is None else int(p) - int(c)
-                              for p, c in zip(players["prev_pre_rank"], players["pre_rank"])]
+    prev_rank = [prev.get(int(i)) for i in players.index]
+    # nullable Int64: a plain list with None becomes float NaN in pandas
+    players["prev_pre_rank"] = pd.array(prev_rank, dtype="Int64")
+    players["rank_change"] = pd.array([None if p is None else int(p) - int(c)
+                                       for p, c in zip(prev_rank, players["pre_rank"])], dtype="Int64")
 
     S, N = points.shape
     write_bin(stage / "sims.bin", points)
@@ -153,3 +155,23 @@ def mark_stale(out_root: Path, message: str, season: int | None = None, week: in
     tmp.write_text(json.dumps(idx, indent=1))
     os.replace(tmp, path)
     return touched
+
+
+def prune(out_root: Path, now_ts: float, keep_days: float = 10.0) -> list[str]:
+    """Remove published slates that locked more than keep_days ago, and leftover staging dirs."""
+    import shutil
+    removed = []
+    path = out_root / "index.json"
+    if path.exists():
+        idx = json.loads(path.read_text())
+        for s in idx.get("slates", []):
+            lock = s.get("lock_ts")
+            if lock and now_ts - lock > keep_days * 86400:
+                shutil.rmtree(out_root / s["dir"], ignore_errors=True)
+                removed.append(s["dir"])
+    for d in out_root.glob(".staging-*"):
+        if d.is_dir() and now_ts - d.stat().st_mtime > 3600:
+            shutil.rmtree(d, ignore_errors=True)
+    if removed:
+        update_index(out_root)          # drops entries whose directory is gone
+    return removed

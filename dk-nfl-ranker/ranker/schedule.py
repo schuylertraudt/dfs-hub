@@ -1,0 +1,162 @@
+"""Scheduled rebuilds. Cron calls this every 15 minutes; it builds only when a run
+in SCHEDULE (US Eastern time) is due and has not yet succeeded.
+
+    python -m ranker.schedule              # cron entry point
+    python -m ranker.schedule --force      # build now regardless of schedule
+    python -m ranker.schedule --next       # print the next scheduled runs
+
+Timezone and DST are handled here (zoneinfo), so the crontab itself is a plain
+"*/15 * * * *" and does not depend on the server's timezone.
+
+A due run is attempted on each tick until it succeeds, up to MAX_ATTEMPTS, while
+inside WINDOW. On API failure the last good builds stay published and get a
+freshness warning (ranker.build / export.mark_stale). After a successful build,
+slates that locked more than KEEP_DAYS ago and raw snapshots older than
+RAW_KEEP_DAYS are deleted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import sys
+import traceback
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from .config import ROOT
+
+ET = ZoneInfo("America/New_York")
+# (weekday Mon=0, hour, minute) in ET
+SCHEDULE = [
+    (2, 18, 0),   # Wed 18:00: first build of the week
+    (3, 16, 0),   # Thu 16:00: last build before Primetime locks at TNF kickoff
+    (4, 20, 0),   # Fri 20:00: after final injury reports
+    (6, 9, 0),    # Sun 09:00
+    (6, 11, 0),   # Sun 11:00: last build before the 13:00 lock
+]
+WINDOW = timedelta(minutes=60)
+MAX_ATTEMPTS = 4
+KEEP_DAYS = 10
+RAW_KEEP_DAYS = 60
+
+
+def scheduled_runs_around(now_utc: datetime) -> list[datetime]:
+    """Scheduled ET datetimes in the week before and after now (tz-aware, ET)."""
+    now_et = now_utc.astimezone(ET)
+    monday = (now_et - timedelta(days=now_et.weekday())).date()
+    out = []
+    for wk in (-1, 0, 1):
+        for dow, h, m in SCHEDULE:
+            d = monday + timedelta(days=7 * wk + dow)
+            out.append(datetime(d.year, d.month, d.day, h, m, tzinfo=ET))
+    return sorted(out)
+
+
+def due_run(now_utc: datetime) -> datetime | None:
+    """Most recent scheduled run with run <= now < run + WINDOW."""
+    hits = [r for r in scheduled_runs_around(now_utc) if r <= now_utc < r + WINDOW]
+    return hits[-1] if hits else None
+
+
+def next_runs(now_utc: datetime, n: int = 5) -> list[datetime]:
+    return [r for r in scheduled_runs_around(now_utc) if r > now_utc][:n]
+
+
+def _load_state(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_state(path: Path, state: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=1))
+    os.replace(tmp, path)
+
+
+def prune_raw(raw_root: Path, now_ts: float, keep_days: float = RAW_KEEP_DAYS) -> int:
+    n = 0
+    if not raw_root.exists():
+        return 0
+    for week_dir in raw_root.iterdir():
+        if not week_dir.is_dir():
+            continue
+        for snap in week_dir.iterdir():
+            if snap.is_dir() and now_ts - snap.stat().st_mtime > keep_days * 86400:
+                shutil.rmtree(snap, ignore_errors=True)
+                n += 1
+        if week_dir.is_dir() and not any(week_dir.iterdir()):
+            week_dir.rmdir()
+    return n
+
+
+def build_once(out_root: Path, now_utc: datetime, build_argv: list[str] | None = None) -> int:
+    """One build attempt. 0 = success, 2 = API/ingest failure (stale marked), 1 = other error."""
+    from . import build
+    from .export import mark_stale, prune
+    argv = list(build_argv or []) + ["--out", str(out_root)]
+    try:
+        rc = build.main(argv)            # handles FPError/IngestError itself: marks stale, returns 2
+    except Exception as e:              # noqa: BLE001 - any other failure must still leave a visible warning
+        traceback.print_exc()
+        mark_stale(out_root, f"build error: {type(e).__name__}: {e}")
+        return 1
+    if rc == 0:
+        removed = prune(out_root, now_utc.timestamp(), KEEP_DAYS)
+        n_raw = prune_raw(ROOT / "data" / "raw", now_utc.timestamp())
+        if removed or n_raw:
+            print(f"pruned slates {removed}, raw snapshots {n_raw}")
+    return rc
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--force", action="store_true", help="build now, ignoring the schedule")
+    ap.add_argument("--next", action="store_true", help="print the next scheduled runs and exit")
+    ap.add_argument("--out", type=Path, default=ROOT / "out")
+    ap.add_argument("--state", type=Path, default=ROOT / "data" / "schedule_state.json")
+    a = ap.parse_args(argv)
+    now = datetime.now(timezone.utc)
+
+    if a.next:
+        for r in next_runs(now):
+            print(r.strftime("%a %Y-%m-%d %H:%M %Z"))
+        return 0
+
+    run = None if a.force else due_run(now)
+    if not a.force and run is None:
+        return 0
+    key = "manual" if a.force else run.isoformat()
+    state = _load_state(a.state)
+    rec = state.get(key, {"attempts": 0, "ok": False})
+    if not a.force and (rec["ok"] or rec["attempts"] >= MAX_ATTEMPTS):
+        return 0
+
+    a.state.parent.mkdir(parents=True, exist_ok=True)
+    lock = open(a.state.with_suffix(".lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"{now.isoformat()} another build is running; skip")
+        return 0
+
+    a.out.mkdir(parents=True, exist_ok=True)
+    print(f"=== {now.isoformat()} run {key} attempt {rec['attempts'] + 1}", flush=True)
+    rc = build_once(a.out, now)
+    rec = {"attempts": rec["attempts"] + 1, "ok": rc == 0, "last_rc": rc, "last_utc": now.isoformat()}
+    state = {k: v for k, v in _load_state(a.state).items()
+             if k == "manual" or datetime.fromisoformat(k) > now - timedelta(days=14)}
+    state[key] = rec
+    _save_state(a.state, state)
+    print(f"=== done rc={rc}", flush=True)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

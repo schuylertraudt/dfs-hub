@@ -173,6 +173,15 @@ def test_publish_rank_change_and_index(tmp_path):
     assert [s["dir"] for s in idx["slates"]] == ["s1"]              # missing dirs dropped
 
 
+def test_publish_rank_change_new_player(tmp_path):
+    pts = np.ones((10, 3), np.float32)
+    publish_slate(tmp_path, "s1", _players(2, [1, 2]), np.ones((10, 2), np.float32), np.ones(10), {})
+    p = publish_slate(tmp_path, "s1", _players(3, [2, 1, 3]), pts, np.ones(10), {})   # id 102 is new
+    pl = json.loads((p / "players.json").read_text())
+    assert [x["rank_change"] for x in pl] == [-1, 1, None]
+    assert [x["prev_pre_rank"] for x in pl] == [1, 2, None]
+
+
 def test_mark_stale_keeps_build(tmp_path):
     publish_slate(tmp_path, "s1", _players(2, [1, 2]), np.ones((4, 2), np.float32), np.ones(4), {"warnings": []})
     update_index(tmp_path, {"dir": "s1", "lock_ts": 5, "season": 2026, "week": 14})
