@@ -1,0 +1,90 @@
+# Model priors. Contest-specific values live in contests/*.yaml, not here.
+
+positions: [QB, RB, WR, TE, K, DST]
+
+# --- Ingest / player pool ---------------------------------------------------
+pool:
+  # Players with a projection but no weekly ECR are kept only if their
+  # projected PPR points are >= max(abs_floor, min projection among
+  # ECR-ranked players at the same position). Kept players get an imputed ECR
+  # rank after the last ranked player, ordered by projection.
+  no_ecr_abs_floor: 1.0
+  # ECR-ranked players without a projection are dropped.
+
+# --- Injuries -----------------------------------------------------------------
+injury:
+  # Normalized designation -> probability of MISSING the game.
+  # Hard statuses override the API probability_of_playing.
+  hard_status_miss:
+    D: 0.75
+    O: 1.0
+    IR: 1.0
+    PUP: 1.0
+    SUSP: 1.0
+  # Soft statuses use the API probability when present, else this default.
+  default_miss:
+    Q: 0.25
+    NONE: 0.02
+  # API status / status_short -> normalized code.
+  status_map:
+    Questionable: Q
+    Q: Q
+    Doubtful: D
+    D: D
+    Out: O
+    OUT: O
+    O: O
+    IR: IR
+    Injured Reserve: IR
+    PUP: PUP
+    NFI: PUP
+    Suspended: SUSP
+    S: SUSP
+    SUSP: SUSP
+
+# --- ECR tiers (derived; the API has no tier field) -------------------------
+# Walk players in ECR order within a position. A new tier starts when
+# rank_ave - rank_ave(tier head) > k * max(rank_std(tier head), std_floor).
+tiers:
+  k: 1.5
+  std_floor: 0.5
+
+# --- Stat adjustments ---------------------------------------------------------
+stats:
+  # FP projects fumbles, not fumbles lost.
+  fumble_lost_rate: 0.5
+
+# --- Variance (Phase 3) -------------------------------------------------------
+cv:
+  QB: 0.40
+  RB: 0.55
+  WR: 0.65
+  TE: 0.75
+  K: 0.50
+  DST: 0.80
+cv_scale:
+  window: 10          # +/- ECR ranks at the same position
+  clamp: [0.75, 1.5]
+  std_floor: 0.5      # floor on the neighbourhood median rank_std
+
+# --- Correlation (Phase 3) ----------------------------------------------------
+correlation:
+  same_team:
+    QB-WR1: 0.45
+    QB-WR2: 0.35
+    QB-WR3: 0.25
+    QB-TE1: 0.35
+    QB-RB1: 0.10
+    WR-WR: -0.05
+    RB1-RB2: -0.20
+  opponent:
+    QB-QB: 0.15
+    QB-WR1: 0.20
+
+# --- Simulation / field (Phases 3-4) -----------------------------------------
+sim:
+  n_sims: 5000
+  seed: 20261208
+field:
+  adp_noise_sd: 3.0
+  top_percentile: 0.01
