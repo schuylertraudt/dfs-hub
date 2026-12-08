@@ -87,7 +87,6 @@ sim:
   seed: 20261208
 field:
   adp_noise_sd: 3.0
-  top_percentile: 0.01
 
 # --- DST points allowed -------------------------------------------------------
 # Points allowed ~ Normal(def_pa projection, sd), clipped at 0, for the

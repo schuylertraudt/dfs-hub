@@ -1,4 +1,5 @@
-# DraftKings NFL Snake Draft - Showdown (single game).
+# DraftKings NFL Snake Draft - Showdown (single game). Not part of Battle Royale:
+# no source found for a single-game Battle Royale contest. Kept as a generic config.
 # Every value below is a placeholder until checked against the live contest page.
 name: nfl_snake_showdown
 label: NFL Snake Showdown
@@ -19,3 +20,8 @@ slots:                                       # VERIFY_FROM_CONTEST_PAGE (captain
 bench: 0                                     # VERIFY_FROM_CONTEST_PAGE
 lineup_mode: best_ball                       # VERIFY_FROM_CONTEST_PAGE
 max_per_position: {}                         # VERIFY_FROM_CONTEST_PAGE
+min_teams: 2                                 # VERIFY_FROM_CONTEST_PAGE
+slates: [game]                               # one slate per game
+leaderboard:
+  field_size: 600                            # VERIFY_FROM_CONTEST_PAGE
+  target_percentile: 0.01

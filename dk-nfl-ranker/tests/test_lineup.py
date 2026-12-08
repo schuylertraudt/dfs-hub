@@ -3,10 +3,14 @@ from collections import Counter
 import numpy as np
 import pytest
 
+from pathlib import Path
+
 from ranker.contest import Contest, ContestError, Slot, load_contest, validate_contest
 from ranker.lineup import best_lineup, solve_exact, solve_greedy
 
-CLASSIC = load_contest("nfl_snake_classic")
+# Generic 8-slot, no-bench config for solver tests; Battle Royale tests are in test_battle_royale.py.
+CLASSIC_PATH = Path(__file__).parent / "fixtures" / "contest_classic8.yaml"
+CLASSIC = load_contest(CLASSIC_PATH)
 SHOWDOWN = load_contest("nfl_snake_showdown")
 
 
@@ -104,7 +108,7 @@ def test_partial_roster_empty_slots_zero():
 
 
 def test_bench_best_ball_vs_fixed():
-    c = load_contest("nfl_snake_classic")
+    c = load_contest(CLASSIC_PATH)
     c.slots = (Slot("QB", frozenset({"QB"})),)
     c.bench, c.rounds = 1, 2
     pos = ["QB", "QB"]

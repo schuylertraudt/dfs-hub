@@ -1,7 +1,7 @@
 # DraftKings NFL Snake Draft - Classic (full slate).
 # Every value below is a placeholder until checked against the live contest page.
 # Set verified: true once done; until then every build carries a warning in meta.json.
-name: nfl_snake_classic
+name: test_classic8
 label: NFL Snake Classic
 verified: false
 format: classic

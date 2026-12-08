@@ -19,11 +19,13 @@ Approved Phase 0 decisions, as implemented (values in `ranker/priors.yaml`):
   max(1.0, the position's lowest projection among ECR-ranked players), with ranks imputed after the last ranked player.
 
 ## Phase 2: contests, scoring, slot solver
-- `contests/nfl_snake_classic.yaml`, `contests/nfl_snake_showdown.yaml`: every value is marked `VERIFY_FROM_CONTEST_PAGE`.
+- `contests/dk_battle_royale.yaml` (primary target; see `docs/BATTLE_ROYALE_FORMAT.md`) and `contests/nfl_snake_showdown.yaml`:
+  every value is marked `VERIFY_FROM_CONTEST_PAGE`.
   Set `verified: true` after checking; until then builds carry a warning.
 - `contests/scoring/dk_nfl.yaml`: DK scoring (linear terms, yardage bonuses, DST points-allowed brackets).
 - `ranker/scoring.py`: linear rescoring of FP stat lines. Bonuses apply only to simulated yardage. DST points allowed
   use an expected bracket score under Normal(def_pa, 9.5).
 - `ranker/lineup.py`: vectorized slot solver (greedy, exact for nested eligibility; scipy assignment fallback), best-ball or fixed lineups.
-- `ranker/contest.py`: config validation and roster feasibility (`can_add`) via bipartite matching.
+- `ranker/contest.py`: config validation, roster feasibility (`can_add`) via bipartite matching, and the 2-team rule.
+- `ranker/slate.py`: slates (`main`, `sunday`, `full`, `game`) built from kickoff times.
 - `python -m scripts.phase2_report <snapshot>` prints a sanity report.

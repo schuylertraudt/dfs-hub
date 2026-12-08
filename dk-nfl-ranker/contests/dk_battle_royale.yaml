@@ -1,0 +1,35 @@
+# DraftKings NFL Battle Royale: one-week snake draft, small pods, scored on a
+# contest-wide leaderboard across all pods (no pod prizes).
+# Values come from third-party explainers found 2026-12-08 (see
+# docs/BATTLE_ROYALE_FORMAT.md). DK's own pages could not be read from the
+# build environment. Confirm on the contest's details page, then set verified: true.
+name: dk_battle_royale
+label: DK Battle Royale
+verified: false
+format: classic
+scoring: dk_nfl                      # DK classic: full PPR, 3-pt bonuses at 300 pass / 100 rush / 100 rec yds (multiple sources)
+
+pod_size: 6                          # VERIFY_FROM_CONTEST_PAGE ("rooms of six"; may be smaller on short slates; listed per contest)
+rounds: 7                            # VERIFY_FROM_CONTEST_PAGE (7 picks each, 42-pick drafts)
+positions_included: [QB, RB, WR, TE] # VERIFY_FROM_CONTEST_PAGE (no K or DST listed in roster)
+slots:                               # VERIFY_FROM_CONTEST_PAGE (QB, RB, WR, WR, TE, FLEX + 1 bench)
+  - {name: QB, eligible: [QB]}
+  - {name: RB, eligible: [RB]}
+  - {name: WR, eligible: [WR]}
+  - {name: WR, eligible: [WR]}
+  - {name: TE, eligible: [TE]}
+  - {name: FLEX, eligible: [RB, WR, TE]}
+bench: 1                             # VERIFY_FROM_CONTEST_PAGE
+lineup_mode: best_ball               # VERIFY_FROM_CONTEST_PAGE ("best six of seven count automatically"; one source says the bench never scores)
+min_teams: 2                         # VERIFY_FROM_CONTEST_PAGE (roster must include players from at least 2 NFL teams)
+max_per_position: {}                 # VERIFY_FROM_CONTEST_PAGE
+
+# Games in the contest. One slate is built per entry; the frontend slate picker lists them.
+# main   = Sunday games kicking off 12:00-16:59 ET (DK main-slate convention)
+# sunday = every Sunday game
+# full   = every game of the week (Thu-Mon)
+slates: [main]                       # VERIFY_FROM_CONTEST_PAGE (which games each Battle Royale contest covers)
+
+leaderboard:
+  field_size: 600                    # VERIFY_FROM_CONTEST_PAGE (entries in the contest; one source mentions 600)
+  target_percentile: 0.01            # top-heavy payouts (one source: 25% of the pool to 1st) -> optimize for the top 1%

@@ -43,6 +43,10 @@ class Contest:
     lineup_mode: str
     max_per_position: dict
     scoring: dict
+    min_teams: int = 1
+    slates: tuple = ("full",)
+    field_size: int = 600
+    target_percentile: float = 0.01
     raw: dict = field(repr=False, default_factory=dict)
 
     # ---------------------------------------------------------------- slots
@@ -83,19 +87,28 @@ class Contest:
             cap = min(cap, int(self.max_per_position[pos]))
         return cap
 
-    def feasible(self, positions: list[str] | Counter) -> bool:
+    def feasible(self, positions: list[str] | Counter, teams: list[str] | None = None) -> bool:
+        """teams (optional, aligned with positions): a complete roster must span
+        at least min_teams NFL teams."""
         counts = Counter(positions) if not isinstance(positions, Counter) else positions
-        if sum(counts.values()) > self.roster_size:
+        n = sum(counts.values())
+        if n > self.roster_size:
             return False
+        if teams is not None and len(set(teams)) < self.min_teams:
+            # remaining picks must be able to add enough new teams
+            if self.roster_size - n < self.min_teams - len(set(teams)):
+                return False
         for pos, n in counts.items():
             if pos not in self.positions or n > self.position_cap(pos):
                 return False
         return _max_matching(counts, self.all_slots) == sum(counts.values())
 
-    def can_add(self, positions: list[str] | Counter, pos: str) -> bool:
+    def can_add(self, positions: list[str] | Counter, pos: str,
+                teams: list[str] | None = None, team: str | None = None) -> bool:
         c = Counter(positions)
         c[pos] += 1
-        return self.feasible(c)
+        t = None if teams is None or team is None else list(teams) + [team]
+        return self.feasible(c, t)
 
     def needs(self, positions: list[str]) -> dict:
         """For the UI: which positions can still be added."""
@@ -139,6 +152,9 @@ def load_contest(name_or_path: str | Path) -> Contest:
         positions=tuple(raw["positions_included"]), slots=slots, bench=int(raw.get("bench", 0)),
         lineup_mode=raw.get("lineup_mode", "best_ball"), max_per_position=dict(raw.get("max_per_position") or {}),
         scoring=load_scoring(raw["scoring"]), raw=raw,
+        min_teams=int(raw.get("min_teams", 1)), slates=tuple(raw.get("slates") or ("full",)),
+        field_size=int((raw.get("leaderboard") or {}).get("field_size", 600)),
+        target_percentile=float((raw.get("leaderboard") or {}).get("target_percentile", 0.01)),
     )
     validate_contest(c)
     return c
@@ -163,6 +179,16 @@ def validate_contest(c: Contest) -> None:
     for pos in c.positions:
         if not any(pos in s.eligible for s in c.all_slots):
             errs.append(f"position {pos} included but no slot takes it")
+    from .slate import SLATES
+    for sl in c.slates:
+        if sl not in SLATES:
+            errs.append(f"unknown slate {sl!r} (known: {sorted(SLATES)})")
+    if not 0 < c.target_percentile < 1:
+        errs.append("leaderboard.target_percentile must be in (0, 1)")
+    if c.field_size < c.pod_size:
+        errs.append("leaderboard.field_size < pod_size")
+    if c.min_teams > c.roster_size:
+        errs.append("min_teams > roster size")
     if errs:
         raise ContestError(f"{c.name}: " + "; ".join(errs))
 

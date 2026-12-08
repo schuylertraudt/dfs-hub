@@ -13,7 +13,7 @@ from ranker.lineup import best_lineup
 from ranker.scoring import score_table
 
 snap = Path(sys.argv[1])
-contest = load_contest(sys.argv[2] if len(sys.argv) > 2 else "nfl_snake_classic")
+contest = load_contest(sys.argv[2] if len(sys.argv) > 2 else "dk_battle_royale")
 priors = load_priors()
 df = pd.read_csv(snap / "normalized_players.csv", index_col=0)
 df = score_table(df, contest.scoring, priors)

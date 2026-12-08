@@ -1,4 +1,5 @@
-# DraftKings NFL scoring. Offense values are the spec's DK classic defaults.
+# DraftKings NFL scoring. Offense values are the spec's DK classic defaults, which
+# Battle Royale explainers also list (PPR, 300/100/100 bonuses, -1 INT and fumble lost).
 # Keys are the canonical stat names from ranker/normalize.py (STAT_COLUMNS).
 linear:
   pass_yds: 0.04
