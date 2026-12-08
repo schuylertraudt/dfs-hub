@@ -2,8 +2,11 @@
 
     main   - Sunday games kicking off 12:00-16:59 ET (DK's main-slate convention)
     sunday - every Sunday game
+    primetime - night games kicking off 19:00 ET or later (TNF, SNF, MNF)
     full   - every game of the week
     game   - one slate per game (single-game / showdown)
+
+A slate locks at its first kickoff; builds after lock must not publish it.
 """
 
 from __future__ import annotations
@@ -15,7 +18,8 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 ET = ZoneInfo("America/New_York")
-SLATES = {"main", "sunday", "full", "game"}
+SLATES = {"main", "primetime", "sunday", "full", "game"}
+LABELS = {"main": "Main", "primetime": "Primetime", "sunday": "Sunday", "full": "Full week"}
 
 
 @dataclass
@@ -25,6 +29,13 @@ class Slate:
     teams: frozenset
     first_kickoff_ts: int
     last_kickoff_ts: int
+
+    @property
+    def lock_ts(self) -> int:
+        return self.first_kickoff_ts
+
+    def locked(self, now_ts: float) -> bool:
+        return now_ts >= self.lock_ts
 
 
 def _et(ts) -> datetime:
@@ -39,6 +50,8 @@ def _in(kind: str, ts) -> bool:
         return t.weekday() == 6
     if kind == "main":
         return t.weekday() == 6 and 12 <= t.hour < 17
+    if kind == "primetime":
+        return t.hour >= 19
     raise ValueError(kind)
 
 
@@ -64,7 +77,7 @@ def build_slates(games: list[dict], kinds) -> tuple[list[Slate], list[str]]:
             warnings.append(f"slate {kind}: no games")
             continue
         n = len(sel) // 2
-        out.append(Slate(kind, f"{kind.capitalize()} ({n} games)", frozenset(sel["team"]),
+        out.append(Slate(kind, f"{LABELS[kind]} ({n} games)", frozenset(sel["team"]),
                          int(sel["kickoff_ts"].min()), int(sel["kickoff_ts"].max())))
     return out, warnings
 

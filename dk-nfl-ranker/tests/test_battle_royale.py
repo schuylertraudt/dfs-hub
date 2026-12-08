@@ -23,7 +23,7 @@ def test_format():
     assert BR.scoring["bonuses"] == [{"stat": "pass_yds", "threshold": 300, "points": 3},
                                      {"stat": "rush_yds", "threshold": 100, "points": 3},
                                      {"stat": "rec_yds", "threshold": 100, "points": 3}]
-    assert BR.slates == ("main",) and 0 < BR.target_percentile < 1
+    assert BR.slates == ("main", "primetime") and 0 < BR.target_percentile < 1
     assert not BR.verified
     assert BR.is_laminar()
 
@@ -76,8 +76,16 @@ def test_main_slate_from_fixture():
     from ranker.config import load_priors
     from ranker.normalize import build_player_table
     df, meta = build_player_table(fx["bodies"], 2026, 14, load_priors())
-    slates, warn = build_slates(meta["games"], ["main", "sunday", "full", "game"])
+    slates, warn = build_slates(meta["games"], ["main", "primetime", "sunday", "full", "game"])
     by = {s.id: s for s in slates}
+    assert by["primetime"].teams == {"MIN", "NE", "BUF", "GB", "PIT", "JAC"}
+    assert by["primetime"].teams.isdisjoint(by["main"].teams)
+    # primetime locks at TNF kickoff (Thu 8:15 PM ET), main at Sunday 1:00 PM ET
+    from datetime import datetime
+    from ranker.slate import ET
+    assert datetime.fromtimestamp(by["primetime"].lock_ts, ET).strftime("%a %H:%M") == "Thu 20:15"
+    assert datetime.fromtimestamp(by["main"].lock_ts, ET).strftime("%a %H:%M") == "Sun 13:00"
+    assert by["primetime"].locked(by["primetime"].lock_ts) and not by["main"].locked(by["primetime"].lock_ts)
     assert len(by["main"].teams) == 24 and len(by["sunday"].teams) == 26 and len(by["full"].teams) == 30
     assert {"MIN", "NE", "BUF", "GB", "PIT", "JAC"}.isdisjoint(by["main"].teams)  # TNF, SNF, MNF out
     assert len([s for s in slates if "-" in s.id]) == 15

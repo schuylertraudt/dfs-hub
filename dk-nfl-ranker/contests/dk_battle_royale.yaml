@@ -25,10 +25,10 @@ min_teams: 2                         # VERIFY_FROM_CONTEST_PAGE (roster must inc
 max_per_position: {}                 # VERIFY_FROM_CONTEST_PAGE
 
 # Games in the contest. One slate is built per entry; the frontend slate picker lists them.
-# main   = Sunday games kicking off 12:00-16:59 ET (DK main-slate convention)
-# sunday = every Sunday game
-# full   = every game of the week (Thu-Mon)
-slates: [main]                       # VERIFY_FROM_CONTEST_PAGE (which games each Battle Royale contest covers)
+# main      = Sunday games kicking off 12:00-16:59 ET
+# primetime = night games, kickoff 19:00 ET or later (TNF, SNF, MNF); locks at TNF kickoff
+# (also available: sunday, full, game)
+slates: [main, primetime]            # confirmed by user from the DK lobby (2026-12-08)
 
 leaderboard:
   field_size: 600                    # VERIFY_FROM_CONTEST_PAGE (entries in the contest; one source mentions 600)
