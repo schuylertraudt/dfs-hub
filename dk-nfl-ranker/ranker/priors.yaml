@@ -69,6 +69,10 @@ cv_scale:
 
 # --- Correlation (Phase 3) ----------------------------------------------------
 correlation:
+  # points: priors are Pearson correlations of DK points; the copula correlation
+  #         is solved per pair so the zero-inflated lognormal marginals hit them.
+  # copula: priors are used directly as Gaussian-copula correlations.
+  target_space: points
   same_team:
     QB-WR1: 0.45
     QB-WR2: 0.35

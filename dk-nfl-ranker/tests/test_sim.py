@@ -8,7 +8,8 @@ import pytest
 
 from ranker.config import load_priors
 from ranker.contest import load_contest
-from ranker.correlation import (assign_roles, build_matrix, is_psd, nearest_correlation, pair_type)
+from ranker.correlation import (assign_roles, build_matrix, copula_rho, is_psd, nearest_correlation, pair_type,
+                                points_corr)
 from ranker.normalize import STAT_COLUMNS, build_player_table
 from ranker.sim import cv_scale, marginal_quantile, prepare, simulate, slate_seed
 from ranker.slate import build_slates, slate_players
@@ -127,8 +128,10 @@ def test_copula_marginals_within_3pct(mean, cv):
     x = res.base.astype(float)
     assert np.allclose(x.mean(0) / mean, 1, atol=0.03)
     assert np.allclose(x.std(0) / x.mean(0) / cv, 1, atol=0.03)
-    z = np.corrcoef(res.z.astype(float), rowvar=False)
-    assert z[0, 1] == pytest.approx(0.45, abs=0.02) and z[0, 4] == pytest.approx(0.35, abs=0.02)
+    # priors are DK-points correlations (target_space: points)
+    pc = np.corrcoef(x, rowvar=False)
+    assert pc[0, 1] == pytest.approx(0.45, abs=0.02) and pc[0, 4] == pytest.approx(0.35, abs=0.02)
+    assert pc[1, 2] == pytest.approx(-0.05, abs=0.02)
 
 
 def test_zero_mass_equals_miss_probability():
@@ -172,3 +175,22 @@ def test_slate_simulation_deterministic_and_sane(week):
     out = pool["p_play"].to_numpy() == 0
     assert (a.points[:, out] == 0).all()
     assert slate_seed(1, 2026, 14, "x", "main") != slate_seed(1, 2026, 14, "x", "primetime")
+
+
+@pytest.mark.parametrize("target,cv1,p1,cv2,p2", [(0.45, 0.4, 0.98, 0.65, 0.98), (-0.2, 0.55, 0.98, 0.8, 0.75),
+                                                  (0.35, 0.3, 1.0, 1.1, 0.98)])
+def test_points_space_calibration(target, cv1, p1, cv2, p2):
+    rho = copula_rho(target, cv1, p1, cv2, p2)
+    assert abs(rho) > abs(target)                       # skew + zero mass attenuate, so copula rho is larger
+    assert points_corr(rho, cv1, p1, cv2, p2) == pytest.approx(target, abs=2e-3)
+    # Monte Carlo check of the quadrature
+    rng = np.random.default_rng(5)
+    z = rng.multivariate_normal([0, 0], [[1, rho], [rho, 1]], 400_000)
+    from scipy.special import ndtr
+    a = marginal_quantile(ndtr(z[:, :1]), np.array([1.0]), np.array([cv1]), np.array([p1]))[:, 0]
+    b = marginal_quantile(ndtr(z[:, 1:]), np.array([1.0]), np.array([cv2]), np.array([p2]))[:, 0]
+    assert np.corrcoef(a, b)[0, 1] == pytest.approx(target, abs=0.01)
+
+
+def test_no_correlation_for_certain_scratch():
+    assert copula_rho(0.45, 0.4, 0.0, 0.6, 0.98) == 0.0

@@ -30,7 +30,8 @@ import numpy as np
 import pandas as pd
 from scipy.special import ndtr, ndtri
 
-from .correlation import assign_roles, block_components, build_matrix, nearest_correlation
+from .correlation import (assign_roles, block_components, build_matrix, calibrate_to_points,
+                          nearest_correlation)
 from .scoring import score_table, total_bonus
 
 BONUS_YARDS = ("pass_yds", "rush_yds", "rec_yds")
@@ -43,7 +44,7 @@ class SimResult:
     base: np.ndarray                 # (S, N) float32 pre-bonus points
     z: np.ndarray                    # (S, N) float32 correlated standard normals
     corr_prior: np.ndarray           # raw prior matrix
-    corr_used: np.ndarray            # repaired matrix
+    corr_used: np.ndarray            # copula matrix actually sampled (calibrated, repaired)
     pairs: pd.DataFrame
     seed: int
     meta: dict = field(default_factory=dict)
@@ -124,7 +125,10 @@ def simulate(pool: pd.DataFrame, scoring: dict, priors: dict, n_sims: int | None
     seed = int(priors["sim"]["seed"] if seed is None else seed)
     rng = np.random.default_rng(seed)
     C_raw, pairs = build_matrix(pool, priors, pool["role"])
-    C = nearest_correlation(C_raw)
+    space = priors["correlation"].get("target_space", "copula")
+    C_cop = (calibrate_to_points(C_raw, pairs, pool["cv"].to_numpy(float), pool["p_play"].to_numpy(float))
+             if space == "points" and len(pairs) else C_raw)
+    C = nearest_correlation(C_cop)
     Z = correlated_normals(C, n_sims, rng)
     U = ndtr(Z)
     mean = pool["mean_base"].to_numpy(float)
@@ -136,7 +140,7 @@ def simulate(pool: pd.DataFrame, scoring: dict, priors: dict, n_sims: int | None
     pts = base + total_bonus(yards, scoring)
     return SimResult(pool, pts.astype(np.float32), base.astype(np.float32), Z.astype(np.float32),
                      C_raw, C, pairs, seed,
-                     {"n_sims": n_sims, "n_players": len(pool), "psd_repair_frobenius": float(np.linalg.norm(C - C_raw)),
+                     {"n_sims": n_sims, "n_players": len(pool), "psd_repair_frobenius": float(np.linalg.norm(C - C_cop)), "corr_target_space": space,
                       "n_corr_pairs": len(pairs)})
 
 
@@ -158,7 +162,8 @@ def sanity_report(res: SimResult) -> str:
     df["p90"] = np.percentile(P, 90, axis=0)
     live = df[(df["mean_base"] > 1) & (df["p_play"] > 0)]
     lines = [f"sims={P.shape[0]} players={P.shape[1]} corr pairs={res.meta['n_corr_pairs']} "
-             f"PSD repair |C-C0|_F={res.meta['psd_repair_frobenius']:.4f} seed={res.seed}", ""]
+             f"PSD repair |C-C0|_F={res.meta['psd_repair_frobenius']:.4f} seed={res.seed} "
+             f"target space={res.meta['corr_target_space']}", ""]
     lines.append("Marginals (players with mean > 1 and p_play > 0). Conditional on playing; targets from the lognormal fit.")
     lines.append(f"{'pos':4}{'n':>4}{'tgt mean':>10}{'sim mean':>10}{'err%':>7}{'tgt CV':>8}{'sim CV':>8}{'err%':>7}"
                  f"{'zero':>7}{'1-p':>7}{'bonus':>7}{'max|err| mean%/CV%':>21}")
@@ -170,7 +175,7 @@ def sanity_report(res: SimResult) -> str:
                      f"{g['sim_zero'].mean():>7.3f}{(1 - g['p_play']).mean():>7.3f}{g['bonus_mean'].mean():>7.2f}"
                      f"{em.abs().max():>12.2f}/{ec.abs().max():.2f}")
     lines.append("")
-    lines.append("Correlations by pair type: prior | after PSD repair | recovered in copula space (Z) | recovered in DK points (Pearson)")
+    lines.append("Correlations by pair type: prior | copula value used | recovered in copula space (Z) | recovered in DK points (Pearson)")
     if len(res.pairs):
         pr = res.pairs.copy()
         pr["used"] = res.corr_used[pr["i"], pr["j"]]

@@ -14,8 +14,13 @@ repairs it (Higham 2002, alternating projections with Dykstra's correction).
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 import pandas as pd
+from numpy.polynomial.hermite_e import hermegauss
+from scipy.optimize import brentq
+from scipy.special import ndtr, ndtri
 
 ROLE_DEPTH = {"QB": 1, "RB": 2, "WR": 3, "TE": 1}
 
@@ -138,3 +143,60 @@ def block_components(C: np.ndarray) -> list[np.ndarray]:
                 stack.append(m)
         comps.append(np.array(sorted(comp)))
     return comps
+
+
+# --------------------------------------------------------------------------- #
+# points-space calibration
+# --------------------------------------------------------------------------- #
+
+_GH_X, _GH_W = hermegauss(64)
+_GH_W = _GH_W / _GH_W.sum()
+
+
+def _zi_lognormal(z: np.ndarray, cv: float, p: float) -> np.ndarray:
+    """Zero-inflated lognormal with mean 1 (scale-free) evaluated at normal score z."""
+    s = np.sqrt(np.log1p(cv * cv))
+    u = ndtr(z)
+    q0 = 1.0 - p
+    played = u >= q0
+    uc = np.clip(np.where(played, (u - q0) / max(p, 1e-12), 0.5), 1e-12, 1 - 1e-12)
+    return np.where(played, np.exp(-s * s / 2 + s * ndtri(uc)), 0.0)
+
+
+def points_corr(rho: float, cv1: float, p1: float, cv2: float, p2: float) -> float:
+    """Pearson correlation of two zero-inflated lognormals joined by a Gaussian copula."""
+    x = _GH_X[:, None]
+    y = rho * _GH_X[:, None] + np.sqrt(max(1 - rho * rho, 0.0)) * _GH_X[None, :]
+    w = _GH_W[:, None] * _GH_W[None, :]
+    e12 = float((w * _zi_lognormal(x, cv1, p1) * _zi_lognormal(y, cv2, p2)).sum())
+    m1, m2 = p1, p2                                   # mean of each (unit lognormal x p)
+    v1 = p1 * (1 + cv1 * cv1) - p1 * p1
+    v2 = p2 * (1 + cv2 * cv2) - p2 * p2
+    return (e12 - m1 * m2) / np.sqrt(v1 * v2)
+
+
+@lru_cache(maxsize=100_000)
+def _copula_rho(target: float, cv1: float, p1: float, cv2: float, p2: float) -> float:
+    f = lambda r: points_corr(r, cv1, p1, cv2, p2) - target
+    lo, hi = -0.99, 0.99
+    if f(hi) <= 0:
+        return hi
+    if f(lo) >= 0:
+        return lo
+    return float(brentq(f, lo, hi, xtol=1e-5))
+
+
+def copula_rho(target: float, cv1: float, p1: float, cv2: float, p2: float) -> float:
+    if target == 0 or p1 <= 0 or p2 <= 0:
+        return 0.0 if (p1 <= 0 or p2 <= 0) else float(target)
+    r = lambda v: round(float(v), 3)
+    return _copula_rho(r(target), r(cv1), r(p1), r(cv2), r(p2))
+
+
+def calibrate_to_points(C: np.ndarray, pairs: pd.DataFrame, cv: np.ndarray, p_play: np.ndarray) -> np.ndarray:
+    """Replace each prior (a points-space correlation) with the copula correlation
+    that reproduces it for that pair's marginals."""
+    out = C.copy()
+    for i, j, prior in zip(pairs["i"], pairs["j"], pairs["prior"]):
+        out[i, j] = out[j, i] = copula_rho(prior, cv[i], p_play[i], cv[j], p_play[j])
+    return out
