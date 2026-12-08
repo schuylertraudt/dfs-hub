@@ -67,6 +67,8 @@ Local preview: `python -m scripts.dev_server --port 8000`, then open `http://127
 
 ## Phase 6: deployment
 
+Step-by-step server guide: `docs/DEPLOY.md`.
+
 `sudo deploy/setup.sh --domain draft.example.com --tls --email you@example.com` on a Debian/Ubuntu VPS.
 
 What it does:
