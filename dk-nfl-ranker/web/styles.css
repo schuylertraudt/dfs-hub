@@ -68,3 +68,9 @@ details#takenbox summary { min-height: 44px; display: flex; align-items: center;
 .list.compact .row { min-height: 44px; }
 footer { padding: 12px 8px 40px; color: var(--dim); font-size: 12px; }
 .empty-msg { padding: 24px 12px; color: var(--dim); text-align: center; }
+
+#rebuild { display: flex; gap: 10px; align-items: center; padding: 0 8px 8px; font-size: 13px; color: var(--dim); }
+#rebuild[hidden] { display: none; }
+#rebuild button { flex: none; }
+#rebuild button:disabled { opacity: .5; }
+#rebuildMsg.bad { color: var(--bad); }

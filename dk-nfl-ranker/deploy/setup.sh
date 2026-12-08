@@ -7,7 +7,7 @@
 # Installs nginx, Python venv, cron, logrotate; copies the code to --app-dir; creates the
 # system user "dkr" that runs builds; asks for FP_API_KEY (stored in APP/.env, mode 600,
 # never under a served path) and the basic-auth password; installs the nginx site, the
-# crontab and logrotate; runs a first build.
+# rebuild-button service (systemd), the crontab and logrotate; runs a first build.
 set -euo pipefail
 
 DOMAIN="_"
@@ -85,24 +85,27 @@ chmod 640 "$HTP"
 
 echo "== nginx"
 SITE=/etc/nginx/sites-available/dk-nfl-ranker
-sed -e "s#__DOMAIN__#${DOMAIN}#g" -e "s#__APP__#${APP}#g" "$APP/deploy/nginx.conf" > "$SITE.new"
-# keep certbot's edits on redeploy: only replace the site if it has no TLS block yet
-if [[ -f "$SITE" ]] && grep -q 'managed by Certbot' "$SITE"; then
-  echo "site already has certbot TLS config; leaving $SITE (new template at $SITE.new)"
-else
-  mv "$SITE.new" "$SITE"
-fi
+# Always install the current template. If a certificate already exists for the domain,
+# certbot re-adds the TLS block below (no new certificate is requested).
+sed -e "s#__DOMAIN__#${DOMAIN}#g" -e "s#__APP__#${APP}#g" "$APP/deploy/nginx.conf" > "$SITE"
 ln -sf "$SITE" /etc/nginx/sites-enabled/dk-nfl-ranker
-[[ "$DOMAIN" == "_" && -L /etc/nginx/sites-enabled/default ]] && rm /etc/nginx/sites-enabled/default
+if [[ "$DOMAIN" == "_" && -L /etc/nginx/sites-enabled/default ]]; then rm /etc/nginx/sites-enabled/default; fi
 nginx -t
 systemctl enable --now nginx
 systemctl reload nginx
 
-if [[ $TLS -eq 1 ]]; then
+if [[ $TLS -eq 1 || ( "$DOMAIN" != "_" && -d "/etc/letsencrypt/live/$DOMAIN" ) ]]; then
   echo "== TLS (certbot)"
+  command -v certbot >/dev/null || apt-get install -y -q certbot python3-certbot-nginx
   if [[ -n "$EMAIL" ]]; then EM=(--email "$EMAIL"); else EM=(--register-unsafely-without-email); fi
-  certbot --nginx -d "$DOMAIN" --redirect --non-interactive --agree-tos "${EM[@]}"
+  certbot --nginx -d "$DOMAIN" --redirect --keep-until-expiring --non-interactive --agree-tos "${EM[@]}"
 fi
+
+echo "== rebuild-button service"
+sed -e "s#__APP__#${APP}#g" "$APP/deploy/dk-nfl-ranker-trigger.service" > /etc/systemd/system/dk-nfl-ranker-trigger.service
+systemctl daemon-reload
+systemctl enable dk-nfl-ranker-trigger
+systemctl restart dk-nfl-ranker-trigger
 
 echo "== cron and logrotate"
 # The schedule (US Eastern, DST-aware) lives in ranker/schedule.py; cron only ticks.

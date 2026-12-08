@@ -524,19 +524,97 @@ async function init() {
     $('#banners').appendChild(el('div', 'b-bad', 'Could not load slate index: ' + esc(e.message)));
     return;
   }
+  if (!fillSlates()) return;
+  const sel = $('#slate');
+  sel.onchange = () => loadSlate(sel.value).catch(showErr);
+  rebuildInit();
+  await loadSlate(sel.value).catch(showErr);
+}
+function fillSlates(keep) {
   const sel = $('#slate');
   const now = Date.now() / 1000;
   const slates = st.index.slates || [];
-  if (!slates.length) { $('#banners').appendChild(el('div', 'b-warn', 'No slates published yet.')); return; }
+  if (!slates.length) { $('#banners').appendChild(el('div', 'b-warn', 'No slates published yet.')); return false; }
+  sel.innerHTML = '';
   for (const s of slates) {
-    const o = el('option', '', esc(`${s.season} W${s.week} · ${s.label}${s.lock_ts && now >= s.lock_ts ? ' (locked)' : ''}${s.stale ? ' (stale)' : ''}`));
+    const o = el('option', '', esc(`${s.season} W${s.week} \u00b7 ${s.label}${s.lock_ts && now >= s.lock_ts ? ' (locked)' : ''}${s.stale ? ' (stale)' : ''}`));
     o.value = s.dir; sel.appendChild(o);
   }
-  const last = store.get('dkr:lastSlate');
+  const last = keep || store.get('dkr:lastSlate');
   const firstOpen = slates.find((s) => !s.lock_ts || now < s.lock_ts);
   sel.value = slates.some((s) => s.dir === last) ? last : (firstOpen || slates[0]).dir;
-  sel.onchange = () => loadSlate(sel.value).catch(showErr);
-  await loadSlate(sel.value).catch(showErr);
+  return true;
+}
+
+// ------------------------------------------------------------------ rebuild button
+// Backend: ranker/trigger.py behind nginx at /api/. Without it (static preview) the button stays hidden.
+const API = (window.DK_API_BASE || 'api/').replace(/\/?$/, '/');
+const rb = { timer: null, sawRunning: false, startedAt: null };
+async function apiStatus() {
+  const r = await fetch(API + 'status', { cache: 'no-store' });
+  if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) throw new Error('no rebuild service');
+  return r.json();
+}
+async function rebuildInit() {
+  let s;
+  try { s = await apiStatus(); } catch (e) { return; }
+  $('#rebuild').hidden = false;
+  $('#rebuildBtn').onclick = rebuildClick;
+  rbShow(s);
+  if (s.running) rbPoll(true);
+}
+function rbAgo(iso) { const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 1 ? 'just now' : m < 120 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; }
+function rbShow(s) {
+  const b = $('#rebuildBtn'), m = $('#rebuildMsg');
+  b.disabled = s.running || s.cooldown_s > 0;
+  m.className = '';
+  if (s.running) {
+    const t0 = rb.startedAt || (s.started_utc && Date.parse(s.started_utc)) || Date.now();
+    m.textContent = `Building... ${Math.max(0, Math.round((Date.now() - t0) / 1000))} s (about 90 s)`;
+    return;
+  }
+  const last = s.last && s.last.started_utc
+    ? (s.last.ok ? `Last rebuild OK, ${rbAgo(s.last.started_utc)}.` : `Last rebuild failed (code ${s.last.rc}), ${rbAgo(s.last.started_utc)}. Previous rankings kept.`)
+    : '';
+  if (s.last && s.last.ok === false) m.className = 'bad';
+  m.textContent = last + (s.cooldown_s > 0 ? ` Available again in ${Math.ceil(s.cooldown_s / 60)} min.` : '');
+  if (s.cooldown_s > 0 && !rb.timer) rb.timer = setTimeout(async () => { rb.timer = null; try { rbShow(await apiStatus()); } catch (e) { /* ignore */ } }, Math.min(60, s.cooldown_s + 1) * 1000);
+}
+function rbPoll(running) {
+  rb.sawRunning = rb.sawRunning || running;
+  clearTimeout(rb.timer);
+  rb.timer = setTimeout(async () => {
+    rb.timer = null;
+    let s;
+    try { s = await apiStatus(); } catch (e) { rbPoll(rb.sawRunning); return; }
+    if (s.running) { rbShow(s); rbPoll(true); return; }
+    rb.sawRunning = false; rb.startedAt = null;
+    rbShow(s);
+    await reloadData();
+  }, 3000);
+}
+async function reloadData() {
+  try {
+    st.index = await getJSON('index.json');
+    const keep = st.dir;
+    if (!fillSlates(keep)) return;
+    await loadSlate($('#slate').value);
+  } catch (e) { showErr(e); }
+}
+async function rebuildClick() {
+  if (!confirm('Rebuild rankings now from fresh FantasyPros data? Takes about 90 seconds. Your draft state is kept.')) return;
+  const b = $('#rebuildBtn'), m = $('#rebuildMsg');
+  b.disabled = true;
+  let r, body = {};
+  try {
+    r = await fetch(API + 'rebuild', { method: 'POST', headers: { 'X-DKR': 'rebuild' }, cache: 'no-store' });
+    body = await r.json().catch(() => ({}));
+  } catch (e) { m.textContent = 'Rebuild request failed: ' + e.message; b.disabled = false; return; }
+  if (r.status === 202) { rb.startedAt = Date.now(); rbShow({ running: true }); rbPoll(true); return; }
+  if (r.status === 409) { rbShow({ running: true }); rbPoll(true); return; }
+  const msg = body.error || `Rebuild refused (HTTP ${r.status})`;
+  try { rbShow(await apiStatus()); } catch (e) { b.disabled = false; }
+  m.textContent = msg; m.className = 'bad';
 }
 function showErr(e) { $('#banners').appendChild(el('div', 'b-bad', esc(e.message || String(e)))); }
 

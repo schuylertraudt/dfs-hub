@@ -15,9 +15,9 @@
 ## 2. Prepare the server
 
 ```bash
-# DNS first (only if using a domain): create an A record, e.g. draft.example.com -> <server IPv4>.
+# DNS first (only if using a domain): create an A record, e.g. dfshub.capitaltechnologies.net -> <server IPv4>.
 # Wait until it resolves:
-dig +short draft.example.com
+dig +short dfshub.capitaltechnologies.net
 
 sudo apt update && sudo apt -y upgrade
 sudo apt install -y git
@@ -50,7 +50,7 @@ The clone is only a source copy. `setup.sh` installs the app to `/opt/dk-nfl-ran
 With a domain and HTTPS (recommended):
 
 ```bash
-sudo deploy/setup.sh --domain draft.example.com --user draft --tls --email you@example.com
+sudo deploy/setup.sh --domain dfshub.capitaltechnologies.net --user draft --tls --email you@example.com
 ```
 
 Without a domain (plain HTTP on the server IP):
@@ -66,7 +66,7 @@ It prompts for:
 It then:
 - installs nginx, the Python venv, cron and logrotate;
 - creates the system user `dkr`;
-- installs the nginx site, the TLS certificate (with `--tls`), the cron tick and log rotation;
+- installs the nginx site, the TLS certificate (with `--tls`), the rebuild-button service (`dk-nfl-ranker-trigger`), the cron tick and log rotation;
 - runs a first build (about 2 minutes).
 
 Options:
@@ -98,19 +98,20 @@ tail -n 50 /opt/dk-nfl-ranker/logs/build.log
 python3 -c "import json;[print(s['dir'],s['stale'],s['built_utc']) for s in json.load(open('/opt/dk-nfl-ranker/out/index.json'))['slates']]"
 
 # HTTP: 401 without a password, 200 with one
-curl -s -o /dev/null -w '%{http_code}\n' https://draft.example.com/
-curl -s -o /dev/null -w '%{http_code}\n' -u draft https://draft.example.com/data/index.json
+curl -s -o /dev/null -w '%{http_code}\n' https://dfshub.capitaltechnologies.net/
+curl -s -o /dev/null -w '%{http_code}\n' -u draft https://dfshub.capitaltechnologies.net/data/index.json
 ```
 
-Then open `https://draft.example.com/` on your phone and log in. Add the page to the home screen.
+Then open `https://dfshub.capitaltechnologies.net/` on your phone and log in. Add the page to the home screen.
 
 ## 6. Operating it
 
 | Task | Command |
 |---|---|
-| Build now | `sudo -u dkr bash -c 'cd /opt/dk-nfl-ranker && .venv/bin/python -m ranker.schedule --force'` |
+| Build now | The **Rebuild now** button on the page. From the shell: `sudo -u dkr bash -c 'cd /opt/dk-nfl-ranker && .venv/bin/python -m ranker.schedule --force'` (no cooldown) |
+| Button service | `systemctl status dk-nfl-ranker-trigger`, `journalctl -u dk-nfl-ranker-trigger -n 50` |
 | Watch a build | `tail -f /opt/dk-nfl-ranker/logs/build.log` |
-| Deploy new code | `cd ~/dfs-hub && git pull && sudo dk-nfl-ranker/deploy/setup.sh --domain draft.example.com --user draft --no-build`. Key, password, data and certificate are kept. Don't repeat `--tls`: certbot already set up HTTPS. |
+| Deploy new code | `cd ~/dfs-hub && git pull && sudo dk-nfl-ranker/deploy/setup.sh --domain dfshub.capitaltechnologies.net --user draft --no-build`. Key, password, data and certificate are kept. The nginx site is rewritten from the template and certbot re-applies the existing certificate. |
 | Change the site password | `sudo htpasswd -B /etc/nginx/dk-nfl-ranker.htpasswd draft` |
 | Add another user | `sudo htpasswd -B /etc/nginx/dk-nfl-ranker.htpasswd otheruser` |
 | Replace the API key | `sudo -u dkr nano /opt/dk-nfl-ranker/.env`, then run a forced build. |
@@ -121,20 +122,32 @@ Schedule (US Eastern, DST handled): Wed 18:00, Thu 16:00, Fri 20:00, Sun 09:00, 
 - Cron ticks every 15 minutes. A run that fails retries on later ticks for up to an hour, at most 4 attempts.
 - Locked slates are not rebuilt.
 
-## 7. Troubleshooting
+## 7. Rebuild button
+
+The **Rebuild now** button sits under the banners. It fetches fresh FantasyPros data and rebuilds every slate that hasn't locked, which takes about 90 seconds.
+- While a build runs, the page shows its progress. When the build finishes, the page reloads the new rankings and keeps your draft state.
+- **Limits:**
+  - one build at a time (a scheduled build blocks it too);
+  - 10 minutes between button presses;
+  - no parameters: it only runs `ranker.schedule --force`.
+- **Backend:** `ranker/trigger.py`, run by systemd as `dkr` and listening on 127.0.0.1:8099. nginx exposes it behind the same password at `/api/status` (GET) and `/api/rebuild` (POST).
+- **Cross-site protection:** POST requires an `X-DKR: rebuild` header and a same-site Origin, so another website can't reuse your saved password.
+- **If the button doesn't appear:** the page can't reach `/api/status`. Check `systemctl status dk-nfl-ranker-trigger`.
+
+## 8. Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
 | `Python 3.11+ required` | The OS is too old. Use Debian 12 or Ubuntu 24.04. |
-| certbot fails | DNS doesn't point at this server yet, or port 80 is closed. Fix it, then `sudo certbot --nginx -d draft.example.com --redirect`. |
+| certbot fails | DNS doesn't point at this server yet, or port 80 is closed. Fix it, then `sudo certbot --nginx -d dfshub.capitaltechnologies.net --redirect`. |
 | Red "Stale data" banner | The last build failed and the previous build is still shown. The reason is in `logs/build.log`. HTTP 401/403 from FantasyPros means a bad key; 429 or 5xx means FantasyPros-side trouble that will be retried. |
 | "Could not load slate index" | No successful build yet. Run a forced build and read the log. |
 | Build killed with no traceback | Out of memory. Add swap (step 2). |
 | 403 on every page | The app directory isn't readable by nginx: `sudo chmod 755 /opt/dk-nfl-ranker /opt/dk-nfl-ranker/web /opt/dk-nfl-ranker/out`. |
 | Old data after a build | Hard-refresh the page. nginx sends `Cache-Control: no-cache`, so this only happens with a caching proxy in between. |
 
-## 8. What is exposed
+## 9. What is exposed
 
-- nginx serves only `web/` (the page) and `out/` (built rankings and simulations), both behind basic auth.
+- nginx serves only `web/` (the page), `out/` (built rankings and simulations) and the two `/api/` endpoints of the rebuild service, all behind basic auth.
 - `.env`, `data/` (raw API responses), the code and the logs are not served.
 - The API key is used only by the build job, never by the browser.

@@ -69,6 +69,8 @@ Local preview: `python -m scripts.dev_server --port 8000`, then open `http://127
 
 Step-by-step server guide: `docs/DEPLOY.md`.
 
+Rebuild button: `ranker/trigger.py` (systemd unit `deploy/dk-nfl-ranker-trigger.service`). nginx proxies `/api/status` and `/api/rebuild` to it on 127.0.0.1:8099, and it runs `ranker.schedule --force` with a single-build guard and a 10-minute cooldown. With no backend, as on the dev server, the button is hidden.
+
 `sudo deploy/setup.sh --domain draft.example.com --tls --email you@example.com` on a Debian/Ubuntu VPS.
 
 What it does:

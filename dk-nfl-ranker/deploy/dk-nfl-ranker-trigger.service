@@ -1,0 +1,29 @@
+# Rebuild-button backend for dk-nfl-ranker. setup.sh substitutes __APP__.
+[Unit]
+Description=dk-nfl-ranker rebuild trigger (localhost only, behind nginx basic auth)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=dkr
+Group=dkr
+WorkingDirectory=__APP__
+ExecStart=__APP__/.venv/bin/python -m ranker.trigger --host 127.0.0.1 --port 8099
+Restart=on-failure
+RestartSec=5
+# a build started by the button keeps running if the service restarts
+KillMode=process
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=__APP__/out __APP__/data __APP__/logs
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

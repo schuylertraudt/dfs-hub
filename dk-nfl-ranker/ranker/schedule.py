@@ -115,6 +115,20 @@ def build_once(out_root: Path, now_utc: datetime, build_argv: list[str] | None =
     return rc
 
 
+def acquire_lock(f, wait_s: float = 3.0) -> bool:
+    """Exclusive non-blocking lock, retried briefly: ranker.trigger probes the same lock."""
+    import time
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--force", action="store_true", help="build now, ignoring the schedule")
@@ -140,9 +154,7 @@ def main(argv=None) -> int:
 
     a.state.parent.mkdir(parents=True, exist_ok=True)
     lock = open(a.state.with_suffix(".lock"), "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    if not acquire_lock(lock):
         print(f"{now.isoformat()} another build is running; skip")
         return 0
 
