@@ -1,0 +1,76 @@
+
+===== dk_battle_royale / Main (12 games) =====
+sims=5000 players=248 corr pairs=241 PSD repair |C-C0|_F=0.0000 seed=2029041618
+
+Marginals (players with mean > 1 and p_play > 0). Conditional on playing; targets from the lognormal fit.
+pos    n  tgt mean  sim mean   err%  tgt CV  sim CV   err%   zero    1-p  bonus   max|err| mean%/CV%
+QB    23     17.85     17.83  -0.11   0.449   0.450  +0.30  0.020  0.020   0.70        1.67/3.90
+RB    66      8.75      8.75  -0.14   0.600   0.598  -0.36  0.020  0.020   0.18        2.33/4.43
+TE    46      7.10      7.12  +0.25   0.804   0.802  -0.27  0.020  0.020   0.12        4.97/7.60
+WR    95      8.44      8.43  -0.11   0.677   0.673  -0.60  0.020  0.020   0.19        4.34/6.48
+
+Correlations by pair type: prior | after PSD repair | recovered in copula space (Z) | recovered in DK points (Pearson)
+  QB-RB1         n= 23  prior=+0.100  used=+0.100  z=+0.098  pts=+0.090
+  QB-TE1         n= 23  prior=+0.350  used=+0.350  z=+0.349  pts=+0.302
+  QB-WR1         n= 23  prior=+0.450  used=+0.450  z=+0.450  pts=+0.407
+  QB-WR2         n= 23  prior=+0.350  used=+0.350  z=+0.350  pts=+0.315
+  QB-WR3         n= 22  prior=+0.250  used=+0.250  z=+0.251  pts=+0.222
+  RB1-RB2        n= 23  prior=-0.200  used=-0.200  z=-0.197  pts=-0.163
+  WR-WR          n= 70  prior=-0.050  used=-0.050  z=-0.050  pts=-0.042
+  opp:QB-QB      n= 11  prior=+0.150  used=+0.150  z=+0.149  pts=+0.138
+  opp:QB-WR1     n= 23  prior=+0.200  used=+0.200  z=+0.198  pts=+0.176
+  uncorrelated pairs: n=30387 mean|z corr|=0.0113 (sampling noise ~ 0.0141)
+
+Top 12 by simulated mean:
+                      name position team role  mean_base     cv  p_play   sim_mean  bonus_mean        p90
+fp_id                                                                                                    
+22968         Jahmyr Gibbs       RB  DET  RB1     22.711  0.413    0.98  23.000999       0.680  38.049000
+15501           Jared Goff       QB  DET  QB1     21.530  0.426    0.98  22.393000       1.214  36.750999
+19799    Amon-Ra St. Brown       WR  DET  WR1     20.917  0.488    0.98  21.528000       1.015  36.785999
+23084       Caleb Williams       QB  CHI  QB1     20.684  0.383    0.98  21.143000       0.947  33.814999
+23071          C.J. Stroud       QB  HOU  QB1     20.170  0.300    0.98  20.886999       0.993  31.356001
+24755             Cam Ward       QB  TEN  QB1     20.274  0.400    0.98  20.684999       0.671  34.044998
+16393  Christian McCaffrey       RB   SF  RB1     20.643  0.413    0.98  20.636000       0.403  34.849998
+19797          Brock Purdy       QB   SF  QB1     20.181  0.300    0.98  20.556000       0.839  31.149000
+16413   Patrick Mahomes II       QB   KC  QB1     19.897  0.472    0.98  20.455999       0.858  34.639999
+22900          Bryce Young       QB  CAR  QB1     19.873  0.600    0.98  20.215000       0.913  36.830002
+23133       Bijan Robinson       RB  ATL  RB1     19.614  0.413    0.98  20.066000       0.728  33.098000
+23070   Jaxon Smith-Njigba       WR  SEA  WR1     19.113  0.488    0.98  19.788000       1.021  34.120998
+
+===== dk_battle_royale / Primetime (3 games) =====
+sims=5000 players=61 corr pairs=63 PSD repair |C-C0|_F=0.0000 seed=3906181111
+
+Marginals (players with mean > 1 and p_play > 0). Conditional on playing; targets from the lognormal fit.
+pos    n  tgt mean  sim mean   err%  tgt CV  sim CV   err%   zero    1-p  bonus   max|err| mean%/CV%
+QB     6     15.69     15.67  -0.25   0.384   0.379  -1.51  0.020  0.020   0.45        1.22/1.95
+RB    17      7.84      7.87  +0.18   0.537   0.539  +0.22  0.020  0.020   0.12        1.83/3.99
+TE    10      6.67      6.62  -0.55   0.778   0.776  -0.36  0.019  0.020   0.08        2.55/2.66
+WR    26      7.88      7.87  -0.09   0.682   0.683  +0.06  0.037  0.036   0.16        2.89/6.62
+
+Correlations by pair type: prior | after PSD repair | recovered in copula space (Z) | recovered in DK points (Pearson)
+  QB-RB1         n=  6  prior=+0.100  used=+0.100  z=+0.103  pts=+0.088
+  QB-TE1         n=  6  prior=+0.350  used=+0.350  z=+0.338  pts=+0.295
+  QB-WR1         n=  6  prior=+0.450  used=+0.450  z=+0.456  pts=+0.423
+  QB-WR2         n=  6  prior=+0.350  used=+0.350  z=+0.351  pts=+0.313
+  QB-WR3         n=  6  prior=+0.250  used=+0.250  z=+0.249  pts=+0.219
+  RB1-RB2        n=  6  prior=-0.200  used=-0.200  z=-0.192  pts=-0.164
+  WR-WR          n= 18  prior=-0.050  used=-0.050  z=-0.046  pts=-0.036
+  opp:QB-QB      n=  3  prior=+0.150  used=+0.150  z=+0.145  pts=+0.138
+  opp:QB-WR1     n=  6  prior=+0.200  used=+0.200  z=+0.198  pts=+0.181
+  uncorrelated pairs: n=1767 mean|z corr|=0.0111 (sampling noise ~ 0.0141)
+
+Top 12 by simulated mean:
+                    name position team role  mean_base     cv  p_play   sim_mean  bonus_mean        p90
+fp_id                                                                                                  
+17298         Josh Allen       QB  BUF  QB1     22.834  0.400    0.98  23.077999       0.671  37.560001
+22958     James Cook III       RB  BUF  RB1     19.013  0.759    0.98  19.823999       0.922  39.220001
+19780    Trevor Lawrence       QB  JAC  QB1     17.848  0.455    0.98  18.250000       0.691  31.049999
+19246        Jordan Love       QB   GB  QB1     16.930  0.300    0.98  16.978001       0.494  26.017000
+19236   Justin Jefferson       WR  MIN  WR1     16.371  0.629    0.98  16.812000       0.819  31.697001
+11177       Kirk Cousins       QB  MIN  QB1     16.296  0.383    0.98  16.646999       0.705  27.382000
+17265           DJ Moore       WR  BUF  WR1     15.483  0.488    0.98  15.449000       0.395  27.909000
+26024     Matthew Golden       WR   GB  WR1     13.676  0.609    0.98  14.007000       0.475  27.136999
+27297     Bhayshul Tuten       RB  JAC  RB2     13.686  0.825    0.98  13.952000       0.289  26.923000
+23886   Christian Watson       WR   GB  WR2     13.959  0.836    0.98  13.763000       0.481  29.316999
+24209      Jaylen Warren       RB  PIT  RB1     12.264  0.413    0.98  12.080000       0.094  18.487000
+23106  Parker Washington       WR  JAC  WR3     11.891  0.975    0.98  11.980000       0.369  26.665001

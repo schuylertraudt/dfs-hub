@@ -29,3 +29,10 @@ Approved Phase 0 decisions, as implemented (values in `ranker/priors.yaml`):
 - `ranker/contest.py`: config validation, roster feasibility (`can_add`) via bipartite matching, and the 2-team rule.
 - `ranker/slate.py`: slates (`main`, `sunday`, `full`, `game`) built from kickoff times.
 - `python -m scripts.phase2_report <snapshot>` prints a sanity report.
+
+## Phase 3: simulation
+`python -m ranker.sim <snapshot> [--slate main]` prints the sanity report (sample: `docs/PHASE3_SANITY_2026w14.txt`).
+- `ranker/correlation.py`: depth roles from within-team ECR order, prior matrix, nearest-correlation repair (Higham 2002).
+- `ranker/sim.py`: CV = position prior x ECR-spread scale. Zero-inflated lognormal (miss = 1 - p_play) through a Gaussian copula,
+  built per game block. Yardage bonuses apply to simulated yardage (projected yards x outcome / mean).
+  Seeded per season/week/contest/slate.
