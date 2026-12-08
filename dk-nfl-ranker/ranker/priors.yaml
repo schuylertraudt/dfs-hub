@@ -97,3 +97,12 @@ field:
 # expected bracket score and for simulation.
 dst:
   points_allowed_sd: 9.5
+
+# --- Field model / ranking (Phase 4) -------------------------------------------
+field_model:
+  n_pods: 600            # simulated field pods (pod_size rosters each) for threshold + availability
+rank:
+  n_base: 120            # field rosters used as swap bases for value gain
+  leverage_weight: 0.2   # score = gain / max|gain| + w x (ADP rank - ceiling rank) / N
+  my_drafts_per_slot: 40 # simulated drafts per slot for the pre_rank draft order
+  min_share: 0.02        # players I take in < 2% of simulated drafts are listed after, by value

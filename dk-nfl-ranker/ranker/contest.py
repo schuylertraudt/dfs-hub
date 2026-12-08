@@ -103,6 +103,17 @@ class Contest:
                 return False
         return _max_matching(counts, self.all_slots) == sum(counts.values())
 
+    def team_rule_ok(self, n_players: int, n_teams: int) -> bool:
+        """Can a roster with n_players spanning n_teams still reach min_teams?"""
+        return self.roster_size - n_players >= self.min_teams - n_teams
+
+    def counts_feasible(self, counts: tuple) -> bool:
+        """Cached position-only feasibility; counts aligned with self.positions."""
+        cache = self.__dict__.setdefault("_feas_cache", {})
+        if counts not in cache:
+            cache[counts] = self.feasible(Counter({p: n for p, n in zip(self.positions, counts) if n}))
+        return cache[counts]
+
     def can_add(self, positions: list[str] | Counter, pos: str,
                 teams: list[str] | None = None, team: str | None = None) -> bool:
         c = Counter(positions)

@@ -36,3 +36,14 @@ Approved Phase 0 decisions, as implemented (values in `ranker/priors.yaml`):
 - `ranker/sim.py`: CV = position prior x ECR-spread scale. Zero-inflated lognormal (miss = 1 - p_play) through a Gaussian copula,
   built per game block. Yardage bonuses apply to simulated yardage (projected yards x outcome / mean).
   Seeded per season/week/contest/slate.
+
+## Phase 4: ranking and export
+`python -m ranker.build [--from-snapshot DIR] [--slate main]` builds and publishes every slate of the contest to `out/`.
+- `ranker/field.py`: field ADP (positional ECR order, merged across positions by simulated mean over replacement).
+  Simulated pods with legal rosters and a scarcity guard. Per-sim top-1% leaderboard threshold.
+- `ranker/rank.py`:
+  - `value_rank`: the spec's score. Win-probability gain from swapping the player into typical field rosters, plus leverage.
+  - `pre_rank`: the list to enter in DK, a simulated draft order from every slot that defers players the field leaves available.
+- `ranker/export.py`: `meta.json`, `players.json` (pre_rank order = sims column order), `sims.bin` / `thresholds.bin`
+  (int16 LE, x10, row-major), `out/index.json`. Writes are atomic. Rank changes come from the previous build.
+- Locked slates (first kickoff passed) are not rebuilt. On API failure, published slates are marked stale.
