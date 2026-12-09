@@ -2,8 +2,13 @@
 
 Field ADP: within each position keep ECR order; give the k-th ranked player the
 k-th highest simulated mean at that position, subtract the position's
-replacement level (the mean at rank pod_size x dedicated slots + 1: QB7, RB7,
-WR13, TE7 in Battle Royale) and sort everyone by that value over replacement.
+replacement level and sort everyone by that value over replacement.
+Replacement level = the first player a full pod leaves undrafted at that position
+(replacement_counts): every dedicated slot takes its position; every multi-position
+slot (FLEX) takes the best remaining eligible player by mean; bench spots take the
+best remaining player among the multi-position slots' positions (a backup QB or TE-only
+spot covers one slot; RB/WR depth covers several). Battle Royale, week 14 main:
+QB 6, RB 15, WR 15, TE 6 of 42 picks (primetime: QB 6, RB 10, WR 18, TE 8).
 Raw points would rank every starting QB first and the field would draft two
 QBs on 9 of 10 rosters. (The API has no 1-QB overall ranking; see
 docs/PHASE0_FINDINGS.md.)
@@ -29,12 +34,40 @@ from .contest import Contest
 from .lineup import best_lineup
 
 ADP_METHOD = ("positional ECR order merged across positions by simulated mean over replacement "
-              "(replacement = rank pod_size x dedicated slots + 1); FantasyPros has no 1-QB overall ECR")
+              "(replacement = first player a full pod leaves undrafted: dedicated slots, then FLEX and "
+              "bench filled by best remaining mean among flex positions); FantasyPros has no 1-QB overall ECR")
 
 
-def replacement_rank(contest: Contest, pos: str) -> int:
-    dedicated = sum(1 for s in contest.slots if s.eligible == frozenset({pos}))
-    return contest.pod_size * max(dedicated, 1)  # 0-based index of the replacement player
+def replacement_counts(contest: Contest, vals: dict[str, np.ndarray]) -> dict[str, int]:
+    """How many players of each position a full pod rosters. vals[pos] = projected means at
+    that position, best first. The count is also the 0-based index of the replacement player."""
+    P = contest.pod_size
+    count = {p: 0 for p in contest.positions}
+    avail = {p: len(vals.get(p, ())) for p in contest.positions}
+
+    def take(pos, n):
+        k = min(n, avail[pos] - count[pos])
+        count[pos] += max(k, 0)
+
+    def best_of(eligible):
+        cands = [(vals[p][count[p]], p) for p in eligible if p in vals and count[p] < avail[p]]
+        return max(cands)[1] if cands else None
+
+    multi = [s for s in contest.slots if len(s.eligible) > 1]
+    for s in contest.slots:
+        if len(s.eligible) == 1:
+            take(next(iter(s.eligible)), P)
+    for _ in range(P):
+        for s in multi:
+            p = best_of(s.eligible)
+            if p:
+                take(p, 1)
+    bench_pos = sorted(set().union(*(s.eligible for s in multi))) if multi else list(contest.positions)
+    for _ in range(P * contest.bench):
+        p = best_of(bench_pos)
+        if p:
+            take(p, 1)
+    return count
 
 
 def field_adp(pool: pd.DataFrame, sim_mean: np.ndarray, contest: Contest) -> np.ndarray:
@@ -42,11 +75,17 @@ def field_adp(pool: pd.DataFrame, sim_mean: np.ndarray, contest: Contest) -> np.
     df = pool[["position", "ecr_rank", "p_play"]].copy()
     df["sim_mean"] = sim_mean
     df["value"] = 0.0
+    live = df["p_play"] > 0
+    vals = {pos: np.sort(g.loc[live[g.index], "sim_mean"].to_numpy())[::-1] for pos, g in df.groupby("position")}
+    repl_n = replacement_counts(contest, vals)
     for pos, g in df.groupby("position"):
         order = g.sort_values(["ecr_rank"]).index
-        vals = np.sort(g["sim_mean"].to_numpy())[::-1]
-        repl = vals[min(replacement_rank(contest, pos), len(vals) - 1)]
-        df.loc[order, "value"] = vals - repl
+        allv = np.sort(g["sim_mean"].to_numpy())[::-1]
+        v = vals.get(pos, allv)
+        if len(v) == 0:
+            v = allv
+        repl = v[min(repl_n.get(pos, 0), len(v) - 1)]
+        df.loc[order, "value"] = allv - repl
     # certain scratches go last regardless of rank
     df.loc[df["p_play"] <= 0, "value"] = -1e9
     ranked = df.sort_values(["value", "ecr_rank"], ascending=[False, True]).index

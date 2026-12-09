@@ -13,7 +13,7 @@ from ranker.build import run
 from ranker.config import load_priors
 from ranker.contest import load_contest
 from ranker.export import mark_stale, publish_slate, read_bin, to_int16, update_index, write_bin
-from ranker.field import (field_adp, group_best, leaderboard_threshold, replacement_rank, roster_scores,
+from ranker.field import (field_adp, group_best, leaderboard_threshold, replacement_counts, roster_scores,
                           simulate_pods, snake_picks)
 from ranker.lineup import best_lineup
 from ranker.normalize import build_player_table
@@ -78,10 +78,25 @@ def test_field_adp_keeps_positional_ecr_order(slate_state):
         live = g[g["p_play"] > 0].sort_values("ecr_rank")
         assert (np.diff(live["adp"].to_numpy()) > 0).all(), pos
     assert sorted(adp) == list(range(1, len(pool) + 1))
-    assert replacement_rank(BR, "QB") == 6 and replacement_rank(BR, "WR") == 12
+    # a full pod rosters 42 players: dedicated slots, then FLEX and bench from RB/WR/TE
+    means = res.points.mean(0)
+    vals = {q: np.sort(means[(pool["position"] == q).to_numpy() & (pool["p_play"] > 0).to_numpy()])[::-1]
+            for q in BR.positions}
+    n = replacement_counts(BR, vals)
+    assert sum(n.values()) == BR.pod_size * BR.roster_size
+    assert n["QB"] == 6 and n["TE"] >= 6 and n["RB"] >= 6 and n["WR"] >= 12
+    assert n["RB"] + n["WR"] + n["TE"] == 36                      # 6 x (RB, WR, WR, TE, FLEX, BN)
     # value over replacement: not every starting QB goes before the top RB/WR
     qbs = pool.assign(adp=adp)[pool["position"] == "QB"]["adp"].sort_values()
     assert qbs.iloc[2] > 6
+
+
+def test_replacement_counts_flex_and_bench():
+    vals = {"QB": np.array([25.0] * 10), "RB": np.array([20.0] * 30),
+            "WR": np.array([10.0] * 30), "TE": np.array([30.0] * 30)}
+    n = replacement_counts(BR, vals)
+    # FLEX and bench go to the best remaining flex-eligible position (TE here), never to QB
+    assert n == {"QB": 6, "RB": 6, "WR": 12, "TE": 18}
 
 
 @pytest.mark.parametrize("slate", ["main", "primetime"])

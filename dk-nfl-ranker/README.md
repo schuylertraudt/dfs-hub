@@ -39,7 +39,7 @@ Approved Phase 0 decisions, as implemented (values in `ranker/priors.yaml`):
 
 ## Phase 4: ranking and export
 `python -m ranker.build [--from-snapshot DIR] [--slate main]` builds and publishes every slate of the contest to `out/`.
-- `ranker/field.py`: field ADP (positional ECR order, merged across positions by simulated mean over replacement).
+- `ranker/field.py`: field ADP (positional ECR order, merged across positions by simulated mean over replacement; replacement = first player a full pod leaves undrafted, counting FLEX and bench, which go to RB/WR/TE).
   Simulated pods with legal rosters and a scarcity guard. Per-sim top-1% leaderboard threshold.
 - `ranker/rank.py`:
   - `value_rank`: the spec's score. Win-probability gain from swapping the player into typical field rosters, plus leverage.
