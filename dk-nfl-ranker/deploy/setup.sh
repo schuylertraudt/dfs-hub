@@ -66,7 +66,7 @@ echo "== python venv"
 
 echo "== FantasyPros key"
 if [[ ! -s "$APP/.env" ]] || ! grep -q '^FP_API_KEY=.\+' "$APP/.env"; then
-  read -rsp "FP_API_KEY: " KEY; echo
+  read -rsp "FP_API_KEY (typing is hidden): " KEY </dev/tty; echo
   [[ -n "$KEY" ]] || { echo "empty key" >&2; exit 1; }
   umask 077
   printf 'FP_API_KEY=%s\n' "$KEY" > "$APP/.env"

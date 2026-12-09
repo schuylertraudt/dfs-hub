@@ -111,6 +111,17 @@ It then:
 - installs the nginx site, the TLS certificate (with `--tls`), the rebuild-button service (`dk-nfl-ranker-trigger`), the cron tick and log rotation;
 - runs a first build (about 2 minutes).
 
+Prompts not working: put both secrets in place yourself, then run the same setup command again. It skips a prompt when its file already exists.
+
+```bash
+sudo apt install -y nginx apache2-utils
+sudo mkdir -p /opt/dk-nfl-ranker
+sudo nano /opt/dk-nfl-ranker/.env              # one line: FP_API_KEY=your_key_here
+sudo chmod 600 /opt/dk-nfl-ranker/.env
+# leading space keeps the password out of shell history (Ubuntu default HISTCONTROL=ignoreboth)
+ sudo htpasswd -B -c -b /etc/nginx/dk-nfl-ranker.htpasswd draft 'your-site-password'
+```
+
 Options:
 
 | Flag | Default | Meaning |
