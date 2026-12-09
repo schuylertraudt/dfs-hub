@@ -8,7 +8,7 @@
 | RAM | 2 GB minimum. A build peaks at about 1.3 GB. With 1 GB, add swap (step 4). |
 | CPU / disk | 1 vCPU is enough: a full build takes 70-90 s. About 1 GB of disk. |
 | Access | root or sudo over SSH. |
-| Network | Inbound 22, 80 and 443. Outbound HTTPS to api.fantasypros.com, the apt mirrors, PyPI, GitHub and Let's Encrypt. |
+| Network | Inbound 22, 80 and 443. Outbound HTTPS to api.fantasypros.com, the apt mirrors, PyPI, github.com and Let's Encrypt. |
 | Domain | `dfshub.capitaltechnologies.net`, DNS at Hostinger. |
 | Secrets | Your FantasyPros API key. |
 
@@ -78,29 +78,14 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
 ## 5. Get the code
 
-The repository is private, so the server needs read access. A read-only deploy key scoped to this one repository works:
+The repository is public, so no key or login is needed:
 
 ```bash
-ssh-keygen -t ed25519 -f ~/.ssh/dfshub_deploy -N "" -C "dfshub-server"
-cat ~/.ssh/dfshub_deploy.pub
-```
-
-On GitHub, open the `schuylertraudt/dfs-hub` repository > **Settings > Deploy keys > Add deploy key**. Paste the key, leave **Allow write access** off, and save. Then:
-
-```bash
-cat >> ~/.ssh/config <<'EOF2'
-Host github-dfshub
-  HostName github.com
-  User git
-  IdentityFile ~/.ssh/dfshub_deploy
-  IdentitiesOnly yes
-EOF2
-ssh-keyscan github.com >> ~/.ssh/known_hosts
-git clone -b ccr-e0c62a99-jmk1s4 github-dfshub:schuylertraudt/dfs-hub.git ~/dfs-hub
+git clone -b ccr-e0c62a99-jmk1s4 https://github.com/schuylertraudt/dfs-hub.git ~/dfs-hub
 cd ~/dfs-hub/dk-nfl-ranker
 ```
 
-The clone is only a source copy. `setup.sh` installs the app to `/opt/dk-nfl-ranker`, and that copy is what runs.
+The clone is only a source copy. `setup.sh` installs the app to `/opt/dk-nfl-ranker`, and that copy is what runs. The API key and the site password never go into the repository: they are entered during setup and stored only on the server.
 
 ## 6. Run the installer
 
@@ -198,7 +183,6 @@ The **Rebuild now** button sits under the banners. It fetches fresh FantasyPros 
 | `Python 3.11+ required` | The OS is too old. Use Debian 12 or Ubuntu 24.04. |
 | certbot fails | Usually DNS or port 80. Check that `dig +short dfshub.capitaltechnologies.net` prints this server's IP and that there is no stray AAAA record (step 2). Check that port 80 is open in ufw and in the Hostinger VPS firewall (step 3). Then run `sudo certbot --nginx -d dfshub.capitaltechnologies.net --redirect`. |
 | Browser times out (no password prompt) | Ports 80/443 blocked: check `sudo ufw status` and the Hostinger VPS firewall. |
-| `git clone` permission denied | The deploy key isn't added to the repository, or `~/.ssh/config` is missing the `github-dfshub` entry (step 5). |
 | Red "Stale data" banner | The last build failed and the previous build is still shown. The reason is in `logs/build.log`. HTTP 401/403 from FantasyPros means a bad key; 429 or 5xx means FantasyPros-side trouble that will be retried. |
 | "Could not load slate index" | No successful build yet. Run a forced build and read the log. |
 | Build killed with no traceback | Out of memory. Add swap (step 4). |
