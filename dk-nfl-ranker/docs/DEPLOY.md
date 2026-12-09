@@ -4,50 +4,107 @@
 
 | Item | Requirement |
 |---|---|
-| OS | Debian 12, or Ubuntu 24.04. Ubuntu 22.04 ships Python 3.10 and is refused (3.11+ required). |
-| RAM | 2 GB minimum. A build peaks at about 1.3 GB (339-player main slate). With 1 GB, add swap (step 2). |
-| CPU / disk | 1 vCPU is enough: a main-slate build takes 70-90 s. About 1 GB of disk. |
+| OS | Ubuntu 24.04 (or Debian 12). Ubuntu 22.04 ships Python 3.10 and is refused (3.11+ required). |
+| RAM | 2 GB minimum. A build peaks at about 1.3 GB. With 1 GB, add swap (step 4). |
+| CPU / disk | 1 vCPU is enough: a full build takes 70-90 s. About 1 GB of disk. |
 | Access | root or sudo over SSH. |
-| Network | Inbound 80 and 443. Outbound HTTPS to api.fantasypros.com, the apt mirrors, PyPI, and Let's Encrypt. |
-| Domain | Optional, but required for HTTPS. Without HTTPS the site password crosses the network in clear text. |
+| Network | Inbound 22, 80 and 443. Outbound HTTPS to api.fantasypros.com, the apt mirrors, PyPI, GitHub and Let's Encrypt. |
+| Domain | `dfshub.capitaltechnologies.net`, DNS at Hostinger. |
 | Secrets | Your FantasyPros API key. |
 
-## 2. Prepare the server
+## 2. DNS at Hostinger (domain side)
+
+1. Find the server's public IPv4 address. On the server, run `curl -4 -s https://ifconfig.me; echo`. On a Hostinger VPS it is also shown on the VPS overview page.
+2. In hPanel, go to **Domains > Domain portfolio**, choose `capitaltechnologies.net`, then **DNS / Nameservers > DNS records**. If the domain is attached to a Hostinger hosting plan, the same editor is under **Websites > (site) > Advanced > DNS Zone Editor**.
+3. Check the nameservers on that page. Editing records in hPanel only works when the domain uses Hostinger's nameservers (`ns1.dns-parking.com` / `ns2.dns-parking.com`). If it points somewhere else (Cloudflare, for example), add the record there instead.
+4. Delete any existing record named `dfshub` (A, AAAA or CNAME).
+5. Add the record:
+
+   | Type | Name | Points to | TTL |
+   |---|---|---|---|
+   | A | `dfshub` | the server's IPv4 address | 300 |
+
+   Enter `dfshub` only, not the full name. Hostinger appends `.capitaltechnologies.net` itself.
+6. Don't add an AAAA (IPv6) record unless the server has IPv6 and nginx listens on it. A wrong AAAA record makes certbot fail.
+7. If the zone has a `CAA` record, it must allow `letsencrypt.org`. With no CAA records at all, nothing is needed.
+8. Wait until the name resolves to the server. This usually takes minutes; Hostinger says up to 24 h. From any machine:
+
+   ```bash
+   dig +short dfshub.capitaltechnologies.net A      # must print the server IP
+   ```
+
+   Don't run the installer with `--tls` until this prints the right IP.
+
+Nothing else is needed on the domain side: no hosting plan, no website, and no Hostinger SSL. The certificate comes from Let's Encrypt on the server.
+
+## 3. Hostinger VPS firewall (only if the server is a Hostinger VPS)
+
+hPanel has its own network firewall in front of the VPS. When a firewall group is active, it drops everything that isn't explicitly allowed.
+
+1. Go to hPanel > **VPS** > your server > **Security > Firewall**.
+2. If no firewall group is active, skip this section. Otherwise open the group's **...** menu > **Edit** and add these accept rules, SSH first so you don't lock yourself out:
+
+   | Action | Protocol | Port | Source |
+   |---|---|---|---|
+   | Accept | TCP | 22 | Any |
+   | Accept | TCP | 80 | Any |
+   | Accept | TCP | 443 | Any |
+
+3. Port 80 must stay open even with HTTPS: Let's Encrypt uses it for the certificate and renewals, and nginx uses it to redirect to HTTPS.
+4. Do **not** open 8099. The rebuild service listens only on localhost.
+
+The server's own firewall (ufw, step 4) applies as well; traffic must pass both.
+
+## 4. Prepare the server
+
+SSH in as root or a sudo user:
 
 ```bash
-# DNS first (only if using a domain): create an A record, e.g. dfshub.capitaltechnologies.net -> <server IPv4>.
-# Wait until it resolves:
-dig +short dfshub.capitaltechnologies.net
-
+lsb_release -rs                      # must be 24.04 or newer; on 22.04 run: sudo do-release-upgrade
 sudo apt update && sudo apt -y upgrade
-sudo apt install -y git
+sudo apt install -y git ufw
 
-# Firewall (skip if your provider firewall handles it)
-sudo apt install -y ufw
+# OS firewall
 sudo ufw allow OpenSSH
 sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
 sudo ufw --now enable
 
-# Swap, only on a 1 GB server
+# Memory: under 2 GB total -> add 2 GB swap
+free -h
 sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
 echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 ```
 
-## 3. Get the code
+## 5. Get the code
 
-The repository is private. Clone it with an SSH deploy key or a GitHub token. Example with an SSH key added to your GitHub account:
+The repository is private, so the server needs read access. A read-only deploy key scoped to this one repository works:
 
 ```bash
-git clone -b ccr-e0c62a99-jmk1s4 git@github.com:schuylertraudt/dfs-hub.git ~/dfs-hub
+ssh-keygen -t ed25519 -f ~/.ssh/dfshub_deploy -N "" -C "dfshub-server"
+cat ~/.ssh/dfshub_deploy.pub
+```
+
+On GitHub, open the `schuylertraudt/dfs-hub` repository > **Settings > Deploy keys > Add deploy key**. Paste the key, leave **Allow write access** off, and save. Then:
+
+```bash
+cat >> ~/.ssh/config <<'EOF2'
+Host github-dfshub
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/dfshub_deploy
+  IdentitiesOnly yes
+EOF2
+ssh-keyscan github.com >> ~/.ssh/known_hosts
+git clone -b ccr-e0c62a99-jmk1s4 github-dfshub:schuylertraudt/dfs-hub.git ~/dfs-hub
 cd ~/dfs-hub/dk-nfl-ranker
 ```
 
 The clone is only a source copy. `setup.sh` installs the app to `/opt/dk-nfl-ranker`, and that copy is what runs.
 
-## 4. Run the installer
+## 6. Run the installer
 
-With a domain and HTTPS (recommended):
+With the domain and HTTPS:
 
 ```bash
 sudo deploy/setup.sh --domain dfshub.capitaltechnologies.net --user draft --tls --email you@example.com
@@ -82,7 +139,7 @@ Options:
 
 If the server already hosts other nginx sites, use `--domain`. With the default `_`, the installer disables nginx's `default` site.
 
-## 5. Verify
+## 7. Verify
 
 ```bash
 # Upcoming scheduled builds (US Eastern)
@@ -104,7 +161,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -u draft https://dfshub.capitaltechnolo
 
 Then open `https://dfshub.capitaltechnologies.net/` on your phone and log in. Add the page to the home screen.
 
-## 6. Operating it
+## 8. Operating it
 
 | Task | Command |
 |---|---|
@@ -122,7 +179,7 @@ Schedule (US Eastern, DST handled): Wed 18:00, Thu 16:00, Fri 20:00, Sun 09:00, 
 - Cron ticks every 15 minutes. A run that fails retries on later ticks for up to an hour, at most 4 attempts.
 - Locked slates are not rebuilt.
 
-## 7. Rebuild button
+## 9. Rebuild button
 
 The **Rebuild now** button sits under the banners. It fetches fresh FantasyPros data and rebuilds every slate that hasn't locked, which takes about 90 seconds.
 - While a build runs, the page shows its progress. When the build finishes, the page reloads the new rankings and keeps your draft state.
@@ -134,19 +191,21 @@ The **Rebuild now** button sits under the banners. It fetches fresh FantasyPros 
 - **Cross-site protection:** POST requires an `X-DKR: rebuild` header and a same-site Origin, so another website can't reuse your saved password.
 - **If the button doesn't appear:** the page can't reach `/api/status`. Check `systemctl status dk-nfl-ranker-trigger`.
 
-## 8. Troubleshooting
+## 10. Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
 | `Python 3.11+ required` | The OS is too old. Use Debian 12 or Ubuntu 24.04. |
-| certbot fails | DNS doesn't point at this server yet, or port 80 is closed. Fix it, then `sudo certbot --nginx -d dfshub.capitaltechnologies.net --redirect`. |
+| certbot fails | Usually DNS or port 80. Check that `dig +short dfshub.capitaltechnologies.net` prints this server's IP and that there is no stray AAAA record (step 2). Check that port 80 is open in ufw and in the Hostinger VPS firewall (step 3). Then run `sudo certbot --nginx -d dfshub.capitaltechnologies.net --redirect`. |
+| Browser times out (no password prompt) | Ports 80/443 blocked: check `sudo ufw status` and the Hostinger VPS firewall. |
+| `git clone` permission denied | The deploy key isn't added to the repository, or `~/.ssh/config` is missing the `github-dfshub` entry (step 5). |
 | Red "Stale data" banner | The last build failed and the previous build is still shown. The reason is in `logs/build.log`. HTTP 401/403 from FantasyPros means a bad key; 429 or 5xx means FantasyPros-side trouble that will be retried. |
 | "Could not load slate index" | No successful build yet. Run a forced build and read the log. |
-| Build killed with no traceback | Out of memory. Add swap (step 2). |
+| Build killed with no traceback | Out of memory. Add swap (step 4). |
 | 403 on every page | The app directory isn't readable by nginx: `sudo chmod 755 /opt/dk-nfl-ranker /opt/dk-nfl-ranker/web /opt/dk-nfl-ranker/out`. |
 | Old data after a build | Hard-refresh the page. nginx sends `Cache-Control: no-cache`, so this only happens with a caching proxy in between. |
 
-## 9. What is exposed
+## 11. What is exposed
 
 - nginx serves only `web/` (the page), `out/` (built rankings and simulations) and the two `/api/` endpoints of the rebuild service, all behind basic auth.
 - `.env`, `data/` (raw API responses), the code and the logs are not served.
