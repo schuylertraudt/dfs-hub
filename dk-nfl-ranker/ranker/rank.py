@@ -24,6 +24,8 @@ be there next time. Players are listed by the median pick at which I took them
 
 from __future__ import annotations
 
+from collections import Counter
+
 import numpy as np
 import pandas as pd
 
@@ -97,7 +99,15 @@ def availability_curves(field: FieldDraft, n_picks: int) -> np.ndarray:
 
 
 def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: FieldDraft, contest: Contest,
-                reps_per_slot: int, noise_sd: float, min_share: float, rng: np.random.Generator) -> pd.DataFrame:
+                reps_per_slot: int, noise_sd: float, min_share: float, rng: np.random.Generator,
+                bench_weight: float = 0.25, lookahead_k: int = 25, points: np.ndarray | None = None,
+                T: np.ndarray | None = None, gain_scale: float = 1.0, bench_sims: int = 1500,
+                bench_k: int = 4) -> pd.DataFrame:
+    """Simulated drafts from each slot with a two-pick lookahead. A starter is valued by
+    `value`. A player who could only go to the bench is valued by the exact change in my
+    roster's P(top) over a subset of sims (when points/T are given; else bench_weight x value),
+    since bench worth depends on which starters he can cover (a backup QB covers one slot)."""
+    from .contest import _max_matching
     from .field import simulate_pods
 
     n_picks = contest.pod_size * contest.rounds
@@ -106,17 +116,98 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
     v = np.where(np.isfinite(value), value, -1e9)
     taken_at: list[list[int]] = [[] for _ in range(len(pool))]
 
-    def choose(opts, pick, nxt, taken, my_counts):
+    pidx = {p: i for i, p in enumerate(contest.positions)}
+    pos_q = np.array([pidx.get(p, -1) for p in pos])
+    starter_cache: dict[tuple, bool] = {}
+
+    def starts(counts: tuple) -> bool:
+        """Do these position counts fit the starting slots (no bench)?"""
+        if counts not in starter_cache:
+            c = Counter({p: n for p, n in zip(contest.positions, counts) if n})
+            starter_cache[counts] = _max_matching(c, tuple(contest.slots)) == sum(counts)
+        return starter_cache[counts]
+
+    exact = points is not None and T is not None
+    if exact:
+        sidx = rng.choice(points.shape[0], size=min(bench_sims, points.shape[0]), replace=False)
+        P_sub, T_sub = points[sidx], T[sidx]
+    bench_cache: dict[tuple, float] = {}
+
+    full_cache: dict[tuple, bool] = {}
+
+    def starters_full(counts: tuple) -> bool:
+        if counts not in full_cache:
+            c = Counter({p: n for p, n in zip(contest.positions, counts) if n})
+            full_cache[counts] = _max_matching(c, tuple(contest.slots)) == len(contest.slots)
+        return full_cache[counts]
+
+    def bench_values(roster, cands):
+        """Exact P(top) gain of adding each bench-only candidate to roster, in value units."""
+        key0 = tuple(sorted(int(x) for x in roster))
+        need = [c for c in cands if (key0, int(c)) not in bench_cache]
+        if need:
+            rows = np.full((len(need) + 1, len(roster) + 1), -1, int)
+            rows[:, :len(roster)] = roster
+            rows[1:, -1] = need
+            h = hit_rate(P_sub, rows, pos, contest, T_sub)
+            for c, hc in zip(need, h[1:]):
+                bench_cache[(key0, int(c))] = (hc - h[0]) / gain_scale
+        return np.array([bench_cache[(key0, int(c))] for c in cands])
+
+    def roster_ev(counts, cand, roster=None):
+        """Value of each candidate given my roster: `value` if he can start; bench worth if his
+        position's starting spots (flex included) are already filled."""
+        ok = {}
+        for q in range(len(contest.positions)):
+            c = list(counts); c[q] += 1
+            ok[q] = starts(tuple(c))
+        bench = np.array([not ok[pos_q[c]] for c in cand])
+        ev = np.where(bench, bench_weight * v[cand], v[cand]).astype(float)
+        # exact bench worth only once every starting slot is filled; on a partial roster the
+        # P(top) of the roster is near zero and its differences are noise against `value`
+        if exact and roster is not None and bench.any() and starters_full(tuple(counts)):
+            allb = np.nonzero(bench)[0]
+            ev[allb] = np.minimum(ev[allb], 0.0)
+            bi = []                                           # exact for the best few per position
+            for q in set(pos_q[cand[allb]].tolist()):
+                b = allb[pos_q[cand[allb]] == q]
+                bi.extend(b[np.argsort(-v[cand[b]])][:bench_k].tolist())
+            bi = np.array(bi, int)
+            ev[bi] = bench_values(roster, cand[bi])
+        return ev
+
+    def exp_best(vals, a):
+        """E[max value] when each option is independently still there with prob a."""
+        order = np.argsort(-vals)
+        e, miss = 0.0, 1.0
+        for i in order:
+            if vals[i] <= 0:
+                break
+            e += vals[i] * a[i] * miss
+            miss *= 1 - a[i]
+            if miss < 1e-4:
+                break
+        return e
+
+    def choose(opts, pick, nxt, taken, my_counts, my_roster=None):
+        # Two-pick lookahead: value of the player now, plus the expected best value at my next
+        # pick given that he's on my roster and opponents take players at their ADP rates.
+        ev = roster_ev(my_counts, opts, my_roster)
         if nxt is None:
-            return int(opts[np.argmax(v[opts])])
+            return int(opts[np.argmax(ev)])
         a = np.where(avail[opts, pick - 1] > 0, avail[opts, nxt - 1] / np.maximum(avail[opts, pick - 1], 1e-9), 0.0)
         a = np.clip(a, 0, 1)
-        loss = np.empty(len(opts))
-        for k, c in enumerate(opts):
-            same = (pos[opts] == pos[c]) & (opts != c) & (a >= 0.5)
-            R = v[opts][same].max() if same.any() else 0.0
-            loss[k] = (1 - a[k]) * max(v[c] - R, 0.0) + 1e-6 * v[c]
-        return int(opts[np.argmax(loss)])
+        top = np.argsort(-ev)[:lookahead_k]
+        best_k, best_score = top[0], -np.inf
+        for k in top:
+            c = list(my_counts); c[pos_q[opts[k]]] += 1
+            r2 = None if my_roster is None else np.append(my_roster, opts[k])
+            ev2 = roster_ev(c, opts, r2)
+            ev2[k] = -np.inf                              # he's mine now
+            score = ev[k] + exp_best(ev2, a)
+            if score > best_score:
+                best_k, best_score = k, score
+        return int(opts[best_k])
 
     n_drafts = 0
     for slot in range(contest.pod_size):
@@ -129,9 +220,14 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
     share = np.array([len(t) / n_drafts for t in taken_at])
     med = np.array([np.median(t) if t else np.inf for t in taken_at])
     out = pd.DataFrame({"my_share": share, "my_median_pick": med, "value": v}, index=pool.index)
+    # Order = when I'd take him. Players my drafter takes often enough sit at their median pick.
+    # Good players who rarely last to me sit at their field ADP: if one falls, take him there.
+    # Everyone else follows by value. (This list doubles as DK's autopick order.)
     listed = out["my_share"] >= min_share
-    key_listed = out[listed].sort_values(["my_median_pick", "value"], ascending=[True, False]).index
-    key_rest = out[~listed].sort_values("value", ascending=False).index
-    order = list(key_listed) + list(key_rest)
+    good = ~listed & (out["value"] > 0) & np.isfinite(adp)
+    out["order_key"] = np.where(listed, out["my_median_pick"], np.where(good, adp, np.inf))
+    head = out[np.isfinite(out["order_key"])].sort_values(["order_key", "value"], ascending=[True, False]).index
+    tail = out[~np.isfinite(out["order_key"])].sort_values("value", ascending=False).index
+    order = list(head) + list(tail)
     out["pre_rank"] = pd.Series(np.arange(1, len(order) + 1), index=order)
     return out

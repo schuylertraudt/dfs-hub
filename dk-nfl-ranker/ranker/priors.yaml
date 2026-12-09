@@ -105,4 +105,4 @@ rank:
   n_base: 120            # field rosters used as swap bases for value gain
   leverage_weight: 0.2   # score = gain / max|gain| + w x (ADP rank - ceiling rank) / N
   my_drafts_per_slot: 40 # simulated drafts per slot for the pre_rank draft order
-  min_share: 0.02        # players I take in < 2% of simulated drafts are listed after, by value
+  min_share: 0.05        # players I take in < 5% of simulated drafts are placed at their field ADP (if value > 0) or listed after, by value

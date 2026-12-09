@@ -72,7 +72,7 @@ def simulate_pods(pool: pd.DataFrame, adp: np.ndarray, contest: Contest, n_pods:
                   noise_sd: float, rng: np.random.Generator, me: int | None = None,
                   my_choose=None) -> FieldDraft:
     """me / my_choose: optional drafter slot controlled by my_choose(legal_indices,
-    pick_no, next_pick_no_or_None, taken_mask, my_counts) -> pool index."""
+    pick_no, next_pick_no_or_None, taken_mask, my_counts, my_roster) -> pool index."""
     N = len(pool)
     P, R = contest.pod_size, contest.roster_size
     pos_idx = pool["position"].map({p: i for i, p in enumerate(contest.positions)}).to_numpy()
@@ -112,7 +112,8 @@ def simulate_pods(pool: pd.DataFrame, adp: np.ndarray, contest: Contest, n_pods:
                     opts = [i for i in np.nonzero(~taken)[0] if legal(d, i)]
                     if opts:
                         nxt = [x for x in my_picks if x > pick]
-                        chosen = my_choose(np.array(opts), pick, nxt[0] if nxt else None, taken, counts[d])
+                        chosen = my_choose(np.array(opts), pick, nxt[0] if nxt else None, taken, counts[d],
+                                           rosters[pod * P + d, :n_have[d]].copy())
                 else:
                     b = boards[d]
                     while ptr[d] < N and taken[b[ptr[d]]]:

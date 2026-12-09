@@ -43,7 +43,13 @@ Approved Phase 0 decisions, as implemented (values in `ranker/priors.yaml`):
   Simulated pods with legal rosters and a scarcity guard. Per-sim top-1% leaderboard threshold.
 - `ranker/rank.py`:
   - `value_rank`: the spec's score. Win-probability gain from swapping the player into typical field rosters, plus leverage.
-  - `pre_rank`: the list to enter in DK, a simulated draft order from every slot that defers players the field leaves available.
+  - `pre_rank`: the list to enter in DK, from 240 simulated drafts (40 from each slot).
+    - **How my simulated drafter picks:** two-pick lookahead. It takes the player who maximizes his value now plus the expected best value at my next pick, given that opponents draft at their ADP rates.
+    - **Roster awareness:** a player who could only sit on the bench is valued by the exact change in my roster's P(top 1%), computed once all starting slots are filled.
+    - **List order:**
+      - players I take in at least 5% of drafts, by median pick;
+      - players with positive value who rarely last to me, at their field ADP;
+      - everyone else, by value.
 - `ranker/export.py`: `meta.json`, `players.json` (pre_rank order = sims column order), `sims.bin` / `thresholds.bin`
   (int16 LE, x10, row-major), `out/index.json`. Writes are atomic. Rank changes come from the previous build.
 - Locked slates (first kickoff passed) are not rebuilt. On API failure, published slates are marked stale.

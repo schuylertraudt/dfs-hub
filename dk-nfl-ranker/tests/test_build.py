@@ -139,8 +139,28 @@ def test_pre_rank_and_draft_order(slate_state):
     assert sorted(val["value_rank"]) == list(range(1, len(pool) + 1))
     order = draft_order(pool, val["rank_score"].to_numpy(), adp, field, BR, 4, 3.0, 0.02, rng)
     assert sorted(order["pre_rank"]) == list(range(1, len(pool) + 1))
-    listed = order[order["my_share"] >= 0.02].sort_values("pre_rank")
-    assert (np.diff(listed["my_median_pick"].to_numpy()) >= 0).all()
+    head = order[np.isfinite(order["order_key"])].sort_values("pre_rank")
+    assert (np.diff(head["order_key"].to_numpy()) >= 0).all()
+    assert order.loc[~np.isfinite(order["order_key"]), "pre_rank"].min() > len(head)
+
+
+@pytest.mark.parametrize("slate", ["main", "primetime"])
+def test_draft_order_builds_sane_rosters(slate_state, slate):
+    """Regression: the simulated drafter used to take 3 TEs (scarcity without roster needs),
+    then 2 QBs (flat bench discount). A best-ball BR roster wants one QB and one or two TEs."""
+    pool, res, adp, field = slate_state[slate]
+    pos = pool["position"].to_numpy()
+    T, _ = leaderboard_threshold(res.points, field, pos, BR)
+    rng = np.random.default_rng(2)
+    val = pre_rank(pool, res.points, T, adp, field, BR, 20, 0.2, rng)
+    gmax = float(np.abs(val["gain"]).max()) or 1.0
+    order = draft_order(pool, val["rank_score"].to_numpy(), adp, field, BR, 6, 3.0, 0.05, rng,
+                        points=res.points, T=T, gain_scale=gmax)
+    per_roster = order.groupby(pos)["my_share"].sum()
+    assert per_roster.sum() == pytest.approx(BR.roster_size, abs=0.05)
+    assert per_roster["QB"] <= 1.3
+    assert per_roster["TE"] <= 2.0 + 1e-9                 # was ~3: TE, FLEX and bench
+    assert per_roster["RB"] >= 1.0 and per_roster["WR"] >= 2.0
 
 
 def test_availability_curves(slate_state):
