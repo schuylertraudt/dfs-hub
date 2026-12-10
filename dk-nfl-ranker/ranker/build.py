@@ -54,7 +54,9 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
     val = pre_rank(pool, P, T, adp, field, contest, int(rk["n_base"]), float(rk["leverage_weight"]), rng)
     gmax = float(np.abs(val["gain"]).max()) or 1.0
     order = draft_order(pool, val["rank_score"].to_numpy(), adp, field, contest, int(rk["my_drafts_per_slot"]),
-                        noise, float(rk["min_share"]), rng, points=P, T=T, gain_scale=gmax)
+                        noise, float(rk["min_share"]), rng, points=P, T=T, gain_scale=gmax,
+                        ceiling=np.percentile(P, 90, axis=0), share_full=float(rk.get("share_full", 0.25)),
+                        value_se=val["rank_score_se"].to_numpy())
 
     df = pool.copy()
     df["mean"] = P.mean(0)

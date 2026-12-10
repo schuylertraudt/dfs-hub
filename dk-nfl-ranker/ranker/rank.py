@@ -50,7 +50,6 @@ def pre_rank(pool: pd.DataFrame, points: np.ndarray, T: np.ndarray, adp: np.ndar
     teams = pool["team"].to_numpy()
     live = (pool["p_play"].to_numpy() > 0) & (points.mean(0) > 0)
     bases = sample_bases(field, contest, n_base, rng)
-    base_hit = hit_rate(points, bases, pos, contest, T)
 
     rows, owner = [], []
     for b, base in enumerate(bases):
@@ -60,32 +59,55 @@ def pre_rank(pool: pd.DataFrame, points: np.ndarray, T: np.ndarray, adp: np.ndar
             if p in inb:
                 continue
             same = np.nonzero(bpos == pos[p])[0]
-            if len(same) == 0:
-                continue
-            k = same[rng.integers(len(same))]
-            new = base.copy()
-            new[k] = p
-            if len(set(teams[new])) < contest.min_teams:
-                continue
-            rows.append(new)
-            owner.append((b, p))
-    gain_sum = np.zeros(N)
+            # swap him in for every same-position member (not one at random) and average:
+            # removes the which-member-was-replaced noise from the estimate
+            for k in same:
+                new = base.copy()
+                new[k] = p
+                if len(set(teams[new])) < contest.min_teams:
+                    continue
+                rows.append(new)
+                owner.append((b, p))
+    # Gain on two halves of the sims (even / odd): their mean is the full-sims gain, and their
+    # difference measures the simulation noise in it. With the spread across bases this gives a
+    # standard error per player, which draft_order uses so near-tied players share picks.
+    gain_h = np.zeros((2, N))
+    sq_sum = np.zeros(N)
     n_used = np.zeros(N, int)
     if rows:
-        hits = hit_rate(points, np.array(rows), pos, contest, T)
-        for (b, p), h in zip(owner, hits):
-            gain_sum[p] += h - base_hit[b]
-            n_used[p] += 1
-    gain = np.where(n_used > 0, gain_sum / np.maximum(n_used, 1), 0.0)
+        R = np.array(rows)
+        own_p = np.array([p for _, p in owner])
+        own_b = np.array([b for b, _ in owner])
+        d_full = np.zeros(len(R))
+        for h in (0, 1):
+            sl = slice(h, None, 2)
+            bh = hit_rate(points[sl], bases, pos, contest, T[sl])
+            d = hit_rate(points[sl], R, pos, contest, T[sl]) - bh[own_b]
+            np.add.at(gain_h[h], own_p, d)
+            d_full += d / 2
+        np.add.at(n_used, own_p, 1)
+        np.add.at(sq_sum, own_p, d_full ** 2)
+    nn = np.maximum(n_used, 1)
+    gain_h = gain_h / nn
+    gain = np.where(n_used > 0, gain_h.mean(0), 0.0)
+    var_base = np.where(n_used > 1, (sq_sum / nn - gain ** 2) / np.maximum(n_used - 1, 1), 0.0)
+    used = n_used > 0
+    var_sim = float(np.mean((gain_h[0, used] - gain_h[1, used]) ** 2) / 4) if used.any() else 0.0
+    gain_se = np.sqrt(np.maximum(var_base, 0) + var_sim)
 
     p90 = np.percentile(points, 90, axis=0)
     ceil_rank = pd.Series(-p90).rank(method="first").to_numpy()
     leverage = (adp - ceil_rank) / N
     gmax = np.abs(gain).max() if np.abs(gain).max() > 0 else 1.0
-    score = gain / gmax + leverage_weight * leverage
+    # leverage (field drafts him later than his ceiling suggests) only counts for players who
+    # help a roster: among players who can't, it just reshuffles noise. It phases in over the
+    # first 10% of max gain so a player near zero doesn't jump when noise flips his sign.
+    g = gain / gmax
+    score = g + leverage_weight * leverage * np.clip(g / 0.10, 0.0, 1.0)
     score = np.where(live, score, -np.inf)
-    out = pd.DataFrame({"gain": gain, "gain_bases": n_used, "ceiling_rank": ceil_rank.astype(int),
-                        "leverage": leverage, "rank_score": score}, index=pool.index)
+    out = pd.DataFrame({"gain": gain, "gain_se": gain_se, "gain_bases": n_used,
+                        "ceiling_rank": ceil_rank.astype(int), "leverage": leverage, "rank_score": score,
+                        "rank_score_se": gain_se / gmax}, index=pool.index)
     out["value_rank"] = out["rank_score"].rank(ascending=False, method="first").astype(int)
     return out
 
@@ -102,11 +124,15 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
                 reps_per_slot: int, noise_sd: float, min_share: float, rng: np.random.Generator,
                 bench_weight: float = 0.25, lookahead_k: int = 25, points: np.ndarray | None = None,
                 T: np.ndarray | None = None, gain_scale: float = 1.0, bench_sims: int = 1500,
-                bench_k: int = 4) -> pd.DataFrame:
+                bench_k: int = 4, ceiling: np.ndarray | None = None, share_full: float = 0.25,
+                value_se: np.ndarray | None = None) -> pd.DataFrame:
     """Simulated drafts from each slot with a two-pick lookahead. A starter is valued by
     `value`. A player who could only go to the bench is valued by the exact change in my
     roster's P(top) over a subset of sims (when points/T are given; else bench_weight x value),
-    since bench worth depends on which starters he can cover (a backup QB covers one slot)."""
+    since bench worth depends on which starters he can cover (a backup QB covers one slot).
+    ceiling: per-player p90; orders players who can't help by upside over positional replacement.
+    share_full: share of my simulated drafts at which a player is placed fully at his median pick.
+    min_share: unused (kept for config compatibility)."""
     from .contest import _max_matching
     from .field import simulate_pods
 
@@ -154,7 +180,9 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
                 bench_cache[(key0, int(c))] = (hc - h[0]) / gain_scale
         return np.array([bench_cache[(key0, int(c))] for c in cands])
 
-    def roster_ev(counts, cand, roster=None):
+    se = np.zeros(len(pool)) if value_se is None else np.where(np.isfinite(value_se), value_se, 0.0)
+
+    def roster_ev(counts, cand, roster=None, vals=None):
         """Value of each candidate given my roster: `value` if he can start; bench worth if his
         position's starting spots (flex included) are already filled."""
         ok = {}
@@ -162,7 +190,8 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
             c = list(counts); c[q] += 1
             ok[q] = starts(tuple(c))
         bench = np.array([not ok[pos_q[c]] for c in cand])
-        ev = np.where(bench, bench_weight * v[cand], v[cand]).astype(float)
+        vv = v if vals is None else vals
+        ev = np.where(bench, bench_weight * vv[cand], vv[cand]).astype(float)
         # exact bench worth only once every starting slot is filled; on a partial roster the
         # P(top) of the roster is near zero and its differences are noise against `value`
         if exact and roster is not None and bench.any() and starters_full(tuple(counts)):
@@ -192,7 +221,12 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
     def choose(opts, pick, nxt, taken, my_counts, my_roster=None):
         # Two-pick lookahead: value of the player now, plus the expected best value at my next
         # pick given that he's on my roster and opponents take players at their ADP rates.
-        ev = roster_ev(my_counts, opts, my_roster)
+        # each decision draws values within their standard error (Thompson-style): near-tied
+        # players split the picks in proportion to how likely each is better, instead of the
+        # one that happens to be ahead on this seed's noise taking all of them
+        vd = v.copy()
+        vd[opts] = v[opts] + se[opts] * rng.standard_normal(len(opts))
+        ev = roster_ev(my_counts, opts, my_roster, vd)
         if nxt is None:
             return int(opts[np.argmax(ev)])
         a = np.where(avail[opts, pick - 1] > 0, avail[opts, nxt - 1] / np.maximum(avail[opts, pick - 1], 1e-9), 0.0)
@@ -202,7 +236,7 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
         for k in top:
             c = list(my_counts); c[pos_q[opts[k]]] += 1
             r2 = None if my_roster is None else np.append(my_roster, opts[k])
-            ev2 = roster_ev(c, opts, r2)
+            ev2 = roster_ev(c, opts, r2, vd)
             ev2[k] = -np.inf                              # he's mine now
             score = ev[k] + exp_best(ev2, a)
             if score > best_score:
@@ -220,14 +254,41 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
     share = np.array([len(t) / n_drafts for t in taken_at])
     med = np.array([np.median(t) if t else np.inf for t in taken_at])
     out = pd.DataFrame({"my_share": share, "my_median_pick": med, "value": v}, index=pool.index)
-    # Order = when I'd take him. Players my drafter takes often enough sit at their median pick.
-    # Good players who rarely last to me sit at their field ADP: if one falls, take him there.
-    # Everyone else follows by value. (This list doubles as DK's autopick order.)
-    listed = out["my_share"] >= min_share
-    good = ~listed & (out["value"] > 0) & np.isfinite(adp)
-    out["order_key"] = np.where(listed, out["my_median_pick"], np.where(good, adp, np.inf))
-    head = out[np.isfinite(out["order_key"])].sort_values(["order_key", "value"], ascending=[True, False]).index
-    tail = out[~np.isfinite(out["order_key"])].sort_values("value", ascending=False).index
-    order = list(head) + list(tail)
+    # Order = the pick at which I'd take him, as one continuous key (no cutoffs: a cutoff makes a
+    # player whose value or share sits near it jump between distant parts of the list on noise).
+    #   planned  = my_median_pick: when my simulated drafter takes him
+    #   fallback = max(field ADP, tail-score rank): not before the field takes him, and not before
+    #              his value says. The tail score is value; for clearly negative values (players
+    #              who can't help) ceiling over positional replacement phases in, because among
+    #              them the value differences are noise and upside is what matters.
+    #   key      = w x planned + (1 - w) x fallback, w = min(share / share_full, 1)
+    # This list doubles as DK's autopick order.
+    if ceiling is not None:
+        from .field import replacement_counts
+        vals = {q: np.sort(ceiling[pos == q])[::-1] for q in contest.positions if (pos == q).any()}
+        n_repl = replacement_counts(contest, vals)
+        repl = {q: v[min(n_repl.get(q, 0), len(v) - 1)] for q, v in vals.items()}
+        ceil_vor = (ceiling - np.array([repl.get(q, 0.0) for q in pos])) / 10.0     # per 10 points
+    else:
+        ceil_vor = np.zeros(len(pool))
+    # Shrink each value toward a stable prediction in proportion to its noise: a value measured
+    # clearly (|v| >> se) is kept; one within noise of its neighbours falls back on the prediction
+    # (value regressed on ceiling over positional replacement), so statistically tied players are
+    # ordered by upside instead of by this seed's noise.
+    vv = out["value"].to_numpy()
+    fin = np.isfinite(vv) & (vv > -1e8)                 # dead players carry a -1e9 placeholder
+    if fin.sum() > 2 and np.ptp(ceil_vor[fin]) > 0:
+        b1, b0 = np.polyfit(ceil_vor[fin], vv[fin], 1)
+    else:
+        b1, b0 = 0.0, 0.0
+    prior = b0 + b1 * ceil_vor
+    k = vv ** 2 / (vv ** 2 + se ** 2 + 1e-12)
+    out["tail_score"] = np.where(fin, k * vv + (1 - k) * prior, -1e9)
+    r_tail = out["tail_score"].rank(ascending=False, method="first").to_numpy()
+    w = np.clip(out["my_share"].to_numpy() / share_full, 0.0, 1.0)
+    planned = np.where(np.isfinite(out["my_median_pick"]), out["my_median_pick"], 0.0)
+    fallback = np.maximum(np.where(np.isfinite(adp), adp, len(pool)), r_tail)
+    out["order_key"] = w * planned + (1 - w) * fallback
+    order = list(out.sort_values(["order_key", "tail_score"], ascending=[True, False]).index)
     out["pre_rank"] = pd.Series(np.arange(1, len(order) + 1), index=order)
     return out

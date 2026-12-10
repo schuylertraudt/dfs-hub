@@ -42,14 +42,15 @@ Approved Phase 0 decisions, as implemented (values in `ranker/priors.yaml`):
 - `ranker/field.py`: field ADP (positional ECR order, merged across positions by simulated mean over replacement; replacement = first player a full pod leaves undrafted, counting FLEX and bench, which go to RB/WR/TE).
   Simulated pods with legal rosters and a scarcity guard. Per-sim top-1% leaderboard threshold.
 - `ranker/rank.py`:
-  - `value_rank`: the spec's score. Win-probability gain from swapping the player into typical field rosters, plus leverage.
+  - `value_rank`: the spec's score. Win-probability gain from swapping the player into 60 field rosters, averaged over every same-position member he could replace, plus leverage. Leverage applies only to players who add value, ramping in up to 10% of the top gain. A standard error is estimated from the spread across rosters and split-half sims.
   - `pre_rank`: the list to enter in DK, from 240 simulated drafts (40 from each slot).
     - **How my simulated drafter picks:** two-pick lookahead. It takes the player who maximizes his value now plus the expected best value at my next pick, given that opponents draft at their ADP rates.
     - **Roster awareness:** a player who could only sit on the bench is valued by the exact change in my roster's P(top 1%), computed once all starting slots are filled.
-    - **List order:**
-      - players I take in at least 5% of drafts, by median pick;
-      - players with positive value who rarely last to me, at their field ADP;
-      - everyone else, by value.
+    - **Value noise:** each simulated pick perturbs the candidates' values by their standard error, so statistically tied players split drafts instead of one taking all of them.
+    - **List order:** one continuous key per player, blending two positions by my share of drafts (full weight at 25%):
+      - my median pick, for players I draft;
+      - otherwise max(field ADP, shrunk value rank). The value is shrunk toward a ceiling prior (90th percentile over positional replacement) in proportion to its noise, so near-zero players are ordered by upside rather than sim noise.
+  - `python -m scripts.stability SNAPSHOT --slate main --seeds 5 --top 40`: rebuilds one slate under several seeds and reports the rank-correlation of the top N and the players who move most.
 - `ranker/export.py`: `meta.json`, `players.json` (pre_rank order = sims column order), `sims.bin` / `thresholds.bin`
   (int16 LE, x10, row-major), `out/index.json`. Writes are atomic. Rank changes come from the previous build.
 - Locked slates (first kickoff passed) are not rebuilt. On API failure, published slates are marked stale.

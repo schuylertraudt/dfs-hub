@@ -154,9 +154,32 @@ def test_pre_rank_and_draft_order(slate_state):
     assert sorted(val["value_rank"]) == list(range(1, len(pool) + 1))
     order = draft_order(pool, val["rank_score"].to_numpy(), adp, field, BR, 4, 3.0, 0.02, rng)
     assert sorted(order["pre_rank"]) == list(range(1, len(pool) + 1))
-    head = order[np.isfinite(order["order_key"])].sort_values("pre_rank")
-    assert (np.diff(head["order_key"].to_numpy()) >= 0).all()
-    assert order.loc[~np.isfinite(order["order_key"]), "pre_rank"].min() > len(head)
+    by_rank = order.sort_values("pre_rank")
+    assert np.isfinite(by_rank["order_key"]).all()
+    assert (np.diff(by_rank["order_key"].to_numpy()) >= 0).all()
+    assert (val["gain_se"] >= 0).all() and (val["gain_se"] > 0).any()
+
+
+def test_scrubs_ordered_by_ceiling(slate_state):
+    """Regression: near-zero-value players used to be ordered by sim noise and leverage, putting
+    0-point backups (Gilliam) over real producers. Players I never draft now fall back to
+    max(field ADP, shrunk value rank), and the shrinkage prior is ceiling over replacement."""
+    pool, res, adp, field = slate_state["primetime"]
+    pos = pool["position"].to_numpy()
+    T, _ = leaderboard_threshold(res.points, field, pos, BR)
+    rng = np.random.default_rng(3)
+    val = pre_rank(pool, res.points, T, adp, field, BR, 20, 0.2, rng)
+    gmax = float(np.abs(val["gain"]).max()) or 1.0
+    ceil = np.percentile(res.points, 90, axis=0)
+    order = draft_order(pool, val["rank_score"].to_numpy(), adp, field, BR, 4, 3.0, 0.05, rng,
+                        points=res.points, T=T, gain_scale=gmax, ceiling=ceil,
+                        value_se=val["rank_score_se"].to_numpy())
+    alive = pool["p_play"].to_numpy() > 0
+    tail = order[(order["my_share"].to_numpy() == 0) & alive]
+    tc = ceil[pool.index.get_indexer(tail.index)]
+    if len(tail) >= 10:
+        from scipy.stats import spearmanr
+        assert spearmanr(tail["tail_score"], tc).statistic > 0.5
 
 
 @pytest.mark.parametrize("slate", ["main", "primetime"])
