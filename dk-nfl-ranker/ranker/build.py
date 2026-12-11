@@ -94,7 +94,7 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
                       "p50": float(np.percentile(T, 50)), "p90": float(np.percentile(T, 90)),
                       "field_roster_mean": float(field_scores.mean())},
         "rank": {"value": "gain / max|gain| + leverage_weight x (field ADP - ceiling rank) / N",
-                 "pre_rank": "simulated draft order from every slot (expected loss from waiting)", **rk},
+                 "pre_rank": "simulated drafts from every slot, full-horizon lookahead over my remaining picks", **rk},
         "sim": {**res.meta, "seed": seed, "correlation_target_space": priors["correlation"].get("target_space")},
         "freshness": {**norm_meta.get("freshness", {}), "fetched_utc": norm_meta.get("fetched_utc"),
                       "snapshot": norm_meta.get("snapshot")},

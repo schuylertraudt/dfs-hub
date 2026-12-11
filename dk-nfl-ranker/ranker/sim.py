@@ -1,7 +1,8 @@
 """Correlated weekly DK point simulation (Gaussian copula).
 
 Per player:
-  mean  m    = DK linear rescoring of the projected stat line (pre-bonus)
+  mean  m    = DK linear rescoring of the projected stat line (pre-bonus), blended
+               toward the mean the player's ECR rank implies (projection.ecr_blend)
   CV         = position prior x scale, scale = ecr_std / median ecr_std of the
                position's ECR-ranked players within +/-window ranks
                (denominator floored at std_floor, scale clamped). Imputed-rank
@@ -69,6 +70,44 @@ def cv_scale(full: pd.DataFrame, priors: dict) -> pd.Series:
     return out
 
 
+def ecr_implied_mean(full: pd.DataFrame) -> pd.Series:
+    """Projected mean the expert consensus implies: the position's k-th highest projection,
+    for the player ECR ranks k-th. Computed per position over the ECR-ranked players of the
+    whole week (ECR ranks span all games). NaN for imputed-rank players."""
+    out = pd.Series(np.nan, index=full.index)
+    for _, g in full.groupby("position"):
+        ranked = g[~g["ecr_imputed"].astype(bool)]
+        if ranked.empty:
+            continue
+        curve = np.sort(ranked["dk_mean"].to_numpy(float))[::-1]
+        order = ranked["ecr_rank"].rank(method="first").to_numpy(int)   # 1..n within the position
+        out[ranked.index] = curve[np.clip(order - 1, 0, len(curve) - 1)]
+    return out
+
+
+def blend_with_ecr(full: pd.DataFrame, weight: float) -> pd.DataFrame:
+    """Pull each projection toward the mean its ECR rank implies. Points come from FP projections
+    and the field drafts by ECR; where they disagree, the gap would otherwise read as pure
+    leverage (the field ignoring a strong player) even though it is mostly the experts knowing
+    something the projection doesn't. Scales the projected yardage by the same ratio so bonuses
+    stay consistent."""
+    full = full.copy()
+    full["proj_mean"] = full["dk_mean"]
+    implied = ecr_implied_mean(full)
+    full["ecr_mean"] = implied
+    if weight <= 0:
+        return full
+    m = full["dk_mean"].to_numpy(float)
+    imp = implied.to_numpy(float)
+    new = np.where(np.isfinite(imp) & (m > 0), (1 - weight) * m + weight * np.maximum(imp, 0.0), m)
+    ratio = np.where(m > 0, new / np.where(m > 0, m, 1.0), 1.0)
+    full["dk_mean"] = new
+    for k in BONUS_YARDS:
+        if k in full:
+            full[k] = full[k].to_numpy(float) * ratio
+    return full
+
+
 def lognormal_params(mean: np.ndarray, cv: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     s2 = np.log1p(cv ** 2)
     mu = np.log(np.where(mean > 0, mean, 1.0)) - s2 / 2
@@ -89,6 +128,7 @@ def marginal_quantile(u: np.ndarray, mean: np.ndarray, cv: np.ndarray, p_play: n
 def prepare(full: pd.DataFrame, pool_index, scoring: dict, priors: dict) -> pd.DataFrame:
     """Score the week, compute CVs on the full table, return the pool rows."""
     full = score_table(full, scoring, priors)
+    full = blend_with_ecr(full, float(priors.get("projection", {}).get("ecr_blend", 0.0)))
     full["cv_scale"] = cv_scale(full, priors)
     full["cv"] = full["position"].map({k: float(v) for k, v in priors["cv"].items()}) * full["cv_scale"]
     pool = full.loc[pool_index].copy()

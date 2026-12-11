@@ -37,6 +37,9 @@ Approved Phase 0 decisions, as implemented (values in `ranker/priors.yaml`):
   built per game block. Yardage bonuses apply to simulated yardage (projected yards x outcome / mean).
   Seeded per season/week/contest/slate.
 
+## Projection blend
+Points come from FP projections; the field model drafts by FP ECR. Where they disagree, the gap would read as free leverage (the field ignoring a strong player) when it is usually the experts reacting to something the projection hasn't absorbed. Each projection is pulled `projection.ecr_blend` (0.5) of the way toward the mean its positional ECR rank implies: the position's k-th best projection this week, for the player ranked k-th. Projected yardage is scaled by the same ratio so bonuses stay consistent.
+
 ## Phase 4: ranking and export
 `python -m ranker.build [--from-snapshot DIR] [--slate main]` builds and publishes every slate of the contest to `out/`.
 - `ranker/field.py`: field ADP (positional ECR order, merged across positions by simulated mean over replacement; replacement = first player a full pod leaves undrafted, counting FLEX and bench, which go to RB/WR/TE).
@@ -44,12 +47,12 @@ Approved Phase 0 decisions, as implemented (values in `ranker/priors.yaml`):
 - `ranker/rank.py`:
   - `value_rank`: the spec's score. Win-probability gain from swapping the player into 60 field rosters, averaged over every same-position member he could replace, plus leverage. Leverage applies only to players who add value, ramping in up to 10% of the top gain. A standard error is estimated from the spread across rosters and split-half sims.
   - `pre_rank`: the list to enter in DK, from 240 simulated drafts (40 from each slot).
-    - **How my simulated drafter picks:** two-pick lookahead. It takes the player who maximizes his value now plus the expected best value at my next pick, given that opponents draft at their ADP rates.
+    - **How my simulated drafter picks:** full-horizon lookahead. For each top candidate it rolls my remaining picks forward, counting the expected best value at each later pick given that opponents draft at their ADP rates. A player the field leaves undrafted is taken late, because he is still there in every rollout; early picks go to players who won't last.
     - **Roster awareness:** a player who could only sit on the bench is valued by the exact change in my roster's P(top 1%), computed once all starting slots are filled.
     - **Value noise:** each simulated pick perturbs the candidates' values by their standard error, so statistically tied players split drafts instead of one taking all of them.
     - **List order:** one continuous key per player, blending two positions by my share of drafts (full weight at 25%):
       - my median pick, for players I draft;
-      - otherwise max(field ADP, shrunk value rank). The value is shrunk toward a ceiling prior (90th percentile over positional replacement) in proportion to its noise, so near-zero players are ordered by upside rather than sim noise.
+      - otherwise the mean of field ADP (capped at the pod's last pick + 1) and shrunk value rank. The value is shrunk toward a ceiling prior (90th percentile over positional replacement) in proportion to its noise, so near-zero players are ordered by upside rather than sim noise.
   - `python -m scripts.stability SNAPSHOT --slate main --seeds 5 --top 40`: rebuilds one slate under several seeds and reports the rank-correlation of the top N and the players who move most.
 - `ranker/export.py`: `meta.json`, `players.json` (pre_rank order = sims column order), `sims.bin` / `thresholds.bin`
   (int16 LE, x10, row-major), `out/index.json`. Writes are atomic. Rank changes come from the previous build.

@@ -126,7 +126,7 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
                 T: np.ndarray | None = None, gain_scale: float = 1.0, bench_sims: int = 1500,
                 bench_k: int = 4, ceiling: np.ndarray | None = None, share_full: float = 0.25,
                 value_se: np.ndarray | None = None) -> pd.DataFrame:
-    """Simulated drafts from each slot with a two-pick lookahead. A starter is valued by
+    """Simulated drafts from each slot with a full-horizon lookahead over my remaining picks. A starter is valued by
     `value`. A player who could only go to the bench is valued by the exact change in my
     roster's P(top) over a subset of sims (when points/T are given; else bench_weight x value),
     since bench worth depends on which starters he can cover (a backup QB covers one slot).
@@ -218,27 +218,49 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
                 break
         return e
 
+    Pz, R = contest.pod_size, contest.rounds
+
+    def my_future_picks(pick):
+        """My remaining overall pick numbers after `pick` (snake order)."""
+        r, i = divmod(pick - 1, Pz)
+        slot = i if r % 2 == 0 else Pz - 1 - i
+        return [rr * Pz + (slot + 1 if rr % 2 == 0 else Pz - slot) for rr in range(r + 1, R)]
+
     def choose(opts, pick, nxt, taken, my_counts, my_roster=None):
-        # Two-pick lookahead: value of the player now, plus the expected best value at my next
-        # pick given that he's on my roster and opponents take players at their ADP rates.
-        # each decision draws values within their standard error (Thompson-style): near-tied
+        # Full-horizon lookahead: for each of the top candidates, roll my remaining picks forward.
+        # At each later pick of mine the expected best value is counted, given what opponents take
+        # at their ADP rates, then the likeliest-best player is added to the rolled-out roster.
+        # A player the field leaves alone is therefore taken late (he's still there in every
+        # rollout), and the early picks go to players who won't last.
+        # Each decision draws values within their standard error (Thompson-style): near-tied
         # players split the picks in proportion to how likely each is better, instead of the
-        # one that happens to be ahead on this seed's noise taking all of them
+        # one that happens to be ahead on this seed's noise taking all of them.
         vd = v.copy()
         vd[opts] = v[opts] + se[opts] * rng.standard_normal(len(opts))
         ev = roster_ev(my_counts, opts, my_roster, vd)
         if nxt is None:
             return int(opts[np.argmax(ev)])
-        a = np.where(avail[opts, pick - 1] > 0, avail[opts, nxt - 1] / np.maximum(avail[opts, pick - 1], 1e-9), 0.0)
-        a = np.clip(a, 0, 1)
+        fut = my_future_picks(pick)
+        base_av = np.maximum(avail[opts, pick - 1], 1e-9)
+        a_f = [np.clip(np.where(avail[opts, pick - 1] > 0, avail[opts, f - 1] / base_av, 0.0), 0, 1) for f in fut]
         top = np.argsort(-ev)[:lookahead_k]
         best_k, best_score = top[0], -np.inf
         for k in top:
             c = list(my_counts); c[pos_q[opts[k]]] += 1
-            r2 = None if my_roster is None else np.append(my_roster, opts[k])
-            ev2 = roster_ev(c, opts, r2, vd)
-            ev2[k] = -np.inf                              # he's mine now
-            score = ev[k] + exp_best(ev2, a)
+            mine_k = [k]
+            score = ev[k]
+            for a in a_f:
+                # future bench worth by the flat bench_weight rule, as for the candidate now: the
+                # exact bench value only exists once starters are full, and mixing the two scales
+                # would favour taking a bench player before an open starting slot
+                ev2 = roster_ev(c, opts, None, vd)
+                ev2[mine_k] = -np.inf
+                score += exp_best(ev2, a)
+                pos_ev = ev2 > 0
+                j = int(np.argmax(np.where(pos_ev, np.where(pos_ev, ev2, 0.0) * a, -np.inf)))
+                if not np.isfinite(ev2[j]) or ev2[j] <= 0:
+                    break
+                mine_k.append(j); c[pos_q[opts[j]]] += 1
             if score > best_score:
                 best_k, best_score = k, score
         return int(opts[best_k])
@@ -257,8 +279,9 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
     # Order = the pick at which I'd take him, as one continuous key (no cutoffs: a cutoff makes a
     # player whose value or share sits near it jump between distant parts of the list on noise).
     #   planned  = my_median_pick: when my simulated drafter takes him
-    #   fallback = max(field ADP, tail-score rank): not before the field takes him, and not before
-    #              his value says. The tail score is value; for clearly negative values (players
+    #   fallback = mean(field ADP capped at the pod's last pick + 1, tail-score rank); a mean, not
+    #              the later of the two, halves the tail-rank noise among mid-tier ties.
+    #              The tail score is value; for clearly negative values (players
     #              who can't help) ceiling over positional replacement phases in, because among
     #              them the value differences are noise and upside is what matters.
     #   key      = w x planned + (1 - w) x fallback, w = min(share / share_full, 1)
@@ -287,7 +310,10 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
     r_tail = out["tail_score"].rank(ascending=False, method="first").to_numpy()
     w = np.clip(out["my_share"].to_numpy() / share_full, 0.0, 1.0)
     planned = np.where(np.isfinite(out["my_median_pick"]), out["my_median_pick"], 0.0)
-    fallback = np.maximum(np.where(np.isfinite(adp), adp, len(pool)), r_tail)
+    # any field ADP past the pod's last pick means the same thing (the field never takes him);
+    # capping it keeps such players from swinging 30 spots as their share of my drafts shifts
+    adp_c = np.minimum(np.where(np.isfinite(adp), adp, n_picks + 1), n_picks + 1)
+    fallback = 0.5 * (adp_c + r_tail)
     out["order_key"] = w * planned + (1 - w) * fallback
     order = list(out.sort_values(["order_key", "tail_score"], ascending=[True, False]).index)
     out["pre_rank"] = pd.Series(np.arange(1, len(order) + 1), index=order)

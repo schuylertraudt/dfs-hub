@@ -85,6 +85,14 @@ correlation:
     QB-QB: 0.15
     QB-WR1: 0.20
 
+# --- Projection ----------------------------------------------------------------
+# Points come from FP projections; the field model drafts by FP ECR. Where the two disagree
+# (Higgins projected WR9, ranked WR44), the gap would read as free leverage. Each projection is
+# pulled this far toward the mean its ECR rank implies (the position's k-th best projection for
+# the player ranked k-th). 0 = projections only, 1 = ECR only.
+projection:
+  ecr_blend: 0.5
+
 # --- Simulation / field (Phases 3-4) -----------------------------------------
 sim:
   n_sims: 5000
