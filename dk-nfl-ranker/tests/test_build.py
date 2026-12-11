@@ -182,6 +182,21 @@ def test_scrubs_ordered_by_ceiling(slate_state):
         assert spearmanr(tail["tail_score"], tc).statistic > 0.5
 
 
+def test_ownership_weight_blends_fixed_threshold(slate_state):
+    pool, res, adp, field = slate_state["main"]
+    pos = pool["position"].to_numpy()
+    T, scores = leaderboard_threshold(res.points, field, pos, BR)
+    Tf = float(np.quantile(scores, 1 - BR.target_percentile))
+    a = pre_rank(pool, res.points, T, adp, field, BR, 10, 0.2, np.random.default_rng(5))
+    b = pre_rank(pool, res.points, T, adp, field, BR, 10, 0.2, np.random.default_rng(5),
+                 T_fixed=Tf, ownership_weight=1.0)
+    c = pre_rank(pool, res.points, T, adp, field, BR, 10, 0.2, np.random.default_rng(5),
+                 T_fixed=Tf, ownership_weight=0.0)
+    assert np.allclose(a["gain"], b["gain"])                 # weight 1 = the ownership-aware gain
+    assert not np.allclose(a["gain"], c["gain"])
+    assert np.isfinite(c["gain"]).all() and (c["gain_se"] >= 0).all()
+
+
 def test_unwanted_players_never_above_wanted(slate_state):
     """Regression: field ADP used to pull players I never draft and whose value is negative
     (Corum, ADP 18) above players I draft with clearly positive value."""

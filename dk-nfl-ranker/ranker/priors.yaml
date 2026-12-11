@@ -116,8 +116,9 @@ field_model:
   n_pods: 600            # simulated field pods (pod_size rosters each) for threshold + availability
 rank:
   hit_softness: 5.0      # points: P(top 1%) counts Phi((score - T) / h) per sim, not 0/1 (near-misses count partly; far less noise)
+  ownership_weight: 0.5  # value = this x gain vs the per-sim top-1% cutoff the field sets (ownership/leverage) + rest x gain vs one fixed cutoff (ownership-blind); field ownership is modelled from ECR, not observed
   n_base: 60             # field rosters used as swap bases; each player is swapped in for every same-position member and averaged
   leverage_weight: 0.2   # score = g + w x leverage x clip(g / 0.10, 0, 1), g = gain / max|gain|; no leverage for players who don't add value
   my_drafts_per_slot: 40 # simulated drafts per slot for the pre_rank draft order
-  share_full: 0.5        # pre_rank key blends from max(value rank, field risk pick) to my median pick as my share of drafts rises to this
-  min_share: 0.05        # unused (kept for config compatibility)
+  share_full: 0.5        # pre_rank key blends from that anchor position to my median pick as my share of drafts rises to this
+  min_share: 0.05        # players I draft at least this often anchor the autopick order: the rest go after every one of them with higher value

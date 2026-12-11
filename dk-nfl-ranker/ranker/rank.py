@@ -18,8 +18,8 @@ the largest expected loss from waiting,
     loss(c) = (1 - a_c) * max(v_c - R_pos(c), 0)   (+ tiny v_c tie-break)
 with a_c = P(c survives to my next pick | available now) from the field pods'
 pick distribution and R_pos = best value at c's position likely (a >= 0.5) to
-be there next time. The list blends my median pick (players I draft) with
-max(value rank, the pick by which the field has taken him in half the pods).
+be there next time. The list blends my median pick (players I draft) with, for the rest,
+the latest pick among drafted players of higher value: an autopick order.
 """
 
 from __future__ import annotations
@@ -55,7 +55,14 @@ def hit_rate(points, rosters, positions, contest, T, softness: float | None = No
 
 
 def pre_rank(pool: pd.DataFrame, points: np.ndarray, T: np.ndarray, adp: np.ndarray, field: FieldDraft,
-             contest: Contest, n_base: int, leverage_weight: float, rng: np.random.Generator) -> pd.DataFrame:
+             contest: Contest, n_base: int, leverage_weight: float, rng: np.random.Generator,
+             T_fixed: float | None = None, ownership_weight: float = 1.0) -> pd.DataFrame:
+    """Swap gain in P(top 1%) into field rosters.
+    ownership_weight: weight on the gain against the per-sim threshold T, which the field's
+    rosters set (a player the field doesn't own lifts it less when he booms: leverage). The rest
+    goes to the gain against one fixed threshold T_fixed for every sim, which ignores who the
+    field owns. The field's ownership is modelled, not observed (no DK draft data), so leaning
+    on it fully let ownership alone move players 20-40 spots."""
     N = len(pool)
     pos = pool["position"].to_numpy()
     teams = pool["team"].to_numpy()
@@ -82,24 +89,40 @@ def pre_rank(pool: pd.DataFrame, points: np.ndarray, T: np.ndarray, adp: np.ndar
     # Gain on two halves of the sims (even / odd): their mean is the full-sims gain, and their
     # difference measures the simulation noise in it. With the spread across bases this gives a
     # standard error per player, which draft_order uses so near-tied players share picks.
-    gain_h = np.zeros((2, N))
-    sq_sum = np.zeros(N)
+    w_own = float(np.clip(ownership_weight, 0.0, 1.0)) if T_fixed is not None else 1.0
+    thresholds = [(T, w_own)]
+    if w_own < 1.0:
+        thresholds.append((np.full_like(T, T_fixed), 1.0 - w_own))
+    parts = []                                         # per threshold: (gain_h (2, N), d per row)
     n_used = np.zeros(N, int)
     if rows:
         R = np.array(rows)
         own_p = np.array([p for _, p in owner])
         own_b = np.array([b for b, _ in owner])
-        d_full = np.zeros(len(R))
-        for h in (0, 1):
-            sl = slice(h, None, 2)
-            bh = hit_rate(points[sl], bases, pos, contest, T[sl])
-            d = hit_rate(points[sl], R, pos, contest, T[sl]) - bh[own_b]
-            np.add.at(gain_h[h], own_p, d)
-            d_full += d / 2
         np.add.at(n_used, own_p, 1)
-        np.add.at(sq_sum, own_p, d_full ** 2)
     nn = np.maximum(n_used, 1)
-    gain_h = gain_h / nn
+    for Tx, wx in thresholds:
+        gh = np.zeros((2, N))
+        d_full = np.zeros(len(rows))
+        if rows:
+            for h in (0, 1):
+                sl = slice(h, None, 2)
+                bh = hit_rate(points[sl], bases, pos, contest, Tx[sl])
+                d = hit_rate(points[sl], R, pos, contest, Tx[sl]) - bh[own_b]
+                np.add.at(gh[h], own_p, d)
+                d_full += d / 2
+        parts.append((gh / nn, d_full, wx))
+    # put each threshold's gain on the scale of the first (ownership-aware) one, then blend
+    s0 = max(float(np.abs(parts[0][0].mean(0)).max()), 1e-12)
+    gain_h = np.zeros((2, N))
+    d_comb = np.zeros(len(rows))
+    for gh, d_full, wx in parts:
+        sx = max(float(np.abs(gh.mean(0)).max()), 1e-12)
+        gain_h += wx * gh * (s0 / sx)
+        d_comb += wx * d_full * (s0 / sx)
+    sq_sum = np.zeros(N)
+    if rows:
+        np.add.at(sq_sum, own_p, d_comb ** 2)
     gain = np.where(n_used > 0, gain_h.mean(0), 0.0)
     var_base = np.where(n_used > 1, (sq_sum / nn - gain ** 2) / np.maximum(n_used - 1, 1), 0.0)
     used = n_used > 0
@@ -114,7 +137,7 @@ def pre_rank(pool: pd.DataFrame, points: np.ndarray, T: np.ndarray, adp: np.ndar
     # help a roster: among players who can't, it just reshuffles noise. It phases in over the
     # first 10% of max gain so a player near zero doesn't jump when noise flips his sign.
     g = gain / gmax
-    score = g + leverage_weight * leverage * np.clip(g / 0.10, 0.0, 1.0)
+    score = g + w_own * leverage_weight * leverage * np.clip(g / 0.10, 0.0, 1.0)
     score = np.where(live, score, -np.inf)
     out = pd.DataFrame({"gain": gain, "gain_se": gain_se, "gain_bases": n_used,
                         "ceiling_rank": ceil_rank.astype(int), "leverage": leverage, "rank_score": score,
@@ -143,7 +166,7 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
     since bench worth depends on which starters he can cover (a backup QB covers one slot).
     ceiling: per-player p90; orders players who can't help by upside over positional replacement.
     share_full: share of my simulated drafts at which a player is placed fully at his median pick.
-    min_share: unused (kept for config compatibility)."""
+    min_share: players I draft at least this often anchor the autopick order of the rest."""
     from .contest import _max_matching
     from .field import simulate_pods
 
@@ -353,13 +376,10 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
     # Order = the pick at which I'd take him, as one continuous key (no cutoffs: a cutoff makes a
     # player whose value or share sits near it jump between distant parts of the list on noise).
     #   planned  = my_median_pick: when my simulated drafter takes him
-    #   fallback = max(value rank, risk_pick): his (shrunk) value rank against the pool, but
-    #              not before the pick by which the field has taken him in half the pods.
-    #              Field ADP only ever pushes a player down: one the field takes early but I
-    #              don't want must not sit above players I do want (the list is DK's autopick order).
-    #              The tail score is value; for clearly negative values (players
-    #              who can't help) ceiling over positional replacement phases in, because among
-    #              them the value differences are noise and upside is what matters.
+    #   fallback = after_pick: the latest pick among players I draft whose value is higher.
+    #              The tail score is value; for clearly negative values (players who can't help)
+    #              ceiling over positional replacement phases in, because among them the value
+    #              differences are noise and upside is what matters.
     #   key      = w x planned + (1 - w) x fallback, w = min(share / share_full, 1)
     # This list doubles as DK's autopick order.
     if ceiling is not None:
@@ -385,19 +405,25 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
     out["tail_score"] = np.where(fin, k * vv + (1 - k) * prior, -1e9)
     w = np.clip(out["my_share"].to_numpy() / share_full, 0.0, 1.0)
     planned = np.where(np.isfinite(out["my_median_pick"]), out["my_median_pick"], 0.0)
-    # value rank: shrunk value against the whole pool (stable across seeds)
+    # Autopick order: a player I rarely draft goes after every player I do draft (share >=
+    # min_share) whose value is higher -- otherwise a near-zero player outranks better players
+    # I simply take later because they last. Among players past every drafted one, value order.
+    # (risk_pick, the pick by which the field has taken him in half the pods, is reported only:
+    # as a floor it pushed players the field ignores behind the field's scrubs.)
     ts = out["tail_score"].to_numpy()
     alive = ts > -1e8
-    vrank = np.full(len(pool), 10.0 * n_picks + 1e3)
-    vrank[alive] = np.argsort(np.argsort(-ts[alive])) + 1.0
-    out["value_pick"] = vrank
-    # not before the field puts him at risk: the pick by which the field has taken him in half
-    # the pods (past the last pick if never). A player the field leaves alone can wait, so a
-    # high value alone doesn't list him early; one the field takes early but I don't want stays
-    # down at his value rank.
+    drafted = (share >= min_share) & np.isfinite(med) & alive
+    after = np.zeros(len(pool))
+    if drafted.any():
+        o = np.argsort(-ts[drafted])
+        d_ts, d_key = ts[drafted][o], np.maximum.accumulate(med[drafted][o])
+        # number of drafted players with strictly higher value, then the latest key among them
+        n_above = np.searchsorted(-d_ts, -ts, side="left")
+        after = np.where(n_above > 0, d_key[np.maximum(n_above - 1, 0)], 0.0)
     gone = avail[:, 1:] < 0.5
     out["risk_pick"] = np.where(gone.any(1), gone.argmax(1) + 1, n_picks + 1).astype(float)
-    out["value_pick"] = np.maximum(out["value_pick"].to_numpy(), out["risk_pick"].to_numpy())
+    out["after_pick"] = after
+    out["value_pick"] = np.where(alive, after, 10.0 * n_picks + 1e3)
     out["order_key"] = w * planned + (1 - w) * out["value_pick"].to_numpy()
     order = list(out.sort_values(["order_key", "tail_score"], ascending=[True, False]).index)
     out["pre_rank"] = pd.Series(np.arange(1, len(order) + 1), index=order)

@@ -54,7 +54,9 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
     field = simulate_pods(pool, adp, contest, int(fm["n_pods"]), noise, rng, noise_slope=slope)
     pos = pool["position"].to_numpy()
     T, field_scores = leaderboard_threshold(P, field, pos, contest)
-    val = pre_rank(pool, P, T, adp, field, contest, int(rk["n_base"]), float(rk["leverage_weight"]), rng)
+    T_fixed = float(np.quantile(field_scores, 1.0 - contest.target_percentile))
+    val = pre_rank(pool, P, T, adp, field, contest, int(rk["n_base"]), float(rk["leverage_weight"]), rng,
+                   T_fixed=T_fixed, ownership_weight=float(rk.get("ownership_weight", 1.0)))
     gmax = float(np.abs(val["gain"]).max()) or 1.0
     order = draft_order(pool, val["rank_score"].to_numpy(), adp, field, contest, int(rk["my_drafts_per_slot"]),
                         noise, float(rk["min_share"]), rng, points=P, T=T, gain_scale=gmax,
