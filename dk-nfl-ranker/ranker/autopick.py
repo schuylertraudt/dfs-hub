@@ -474,6 +474,15 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, ecr_adp
     te_score = {k: score(v, bank_te) for k, v in te.items()}
     best_base = max(bases, key=lambda k: te_score[k])
     use = "optimized" if te_score["optimized"] >= te_score[best_base] else best_base
+    kept = None
+    if use == "optimized" and "previous" in te:
+        # rebuilds keep the published list unless the new one is clearly better on held-out drafts
+        diff = (te["optimized"].val - te["previous"].val) * bank_te.w
+        gain = float(diff.sum())
+        se = float(np.sqrt(((diff * len(diff)) ** 2).sum()) / len(diff))
+        if gain < float(cfg["min_z"]) * se:
+            use = "previous"
+            kept = {"gain_vs_previous": round(gain * 100, 4), "se": round(se * 100, 4)}
     L = cands[use]
     fin = te[use]
 
@@ -507,6 +516,7 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, ecr_adp
         "start": start,
         "moves_accepted": n_moves,
         "settle_swaps": n_settle,
+        "kept_previous": kept,
         "seconds": round(time.time() - t0, 1),
         "held_out": {k: {"p_top1": round(te_score[k] * 100, 3),
                          "by_field": {f.name: round(float(v) * 100, 3)

@@ -63,7 +63,7 @@ The pre-rank is the list you enter in DK, and DK autopicks from it. It is optimi
     - Speed: all drafts are pre-drawn (common random numbers). The engine records what was available at each of my picks, so a move re-runs only the drafts whose choices it changes.
     - Acceptance: a move is kept when its paired gain clears 2 standard errors.
     - Settle step: players are then moved toward field-ADP order wherever that changes no simulated draft. The order among players the list never chooses between is arbitrary, so they are shown in the order people expect.
-  - **Held-out check.** The final list and the baselines are scored on fresh drafts and the other half of the sims. If the optimized list does not beat the best baseline there, the baseline is published, with a warning.
+  - **Held-out check.** The final list and the baselines are scored on fresh drafts and the other half of the sims. If the optimized list does not beat the best baseline there, the baseline is published, with a warning. On a rebuild, the last published list is kept unless the new one beats it on the held-out drafts by at least `min_z` standard errors (paired), so lists don't churn on noise.
   - **Scorecard (`meta.json` -> `scorecard`).** For each candidate list:
     - held-out P(top 1%), overall and per field model;
     - mean roster points;
@@ -75,7 +75,8 @@ The pre-rank is the list you enter in DK, and DK autopicks from it. It is optimi
 - `ranker/export.py`: `meta.json`, `players.json` (pre_rank order = sims column order), `sims.bin` / `thresholds.bin`
   (int16 LE, x10, row-major; thresholds = mean of the field models' per-sim cutoffs), `out/index.json`. Writes are atomic. Rank changes come from the previous build.
 - Locked slates (first kickoff passed) are not rebuilt. On API failure, published slates are marked stale.
-- Build time: about 2.5 min per main slate, plus ~90 s for the BettingPros pull.
+- Sims: 10,000 per slate for the optimizer (`sim.n_sims`); the first 5,000 are published to `sims.bin` (`sim.n_publish`).
+- Build time: about 3 min per main slate, 2 min primetime, plus ~90 s for the BettingPros pull.
 
 ## Phase 5: frontend
 

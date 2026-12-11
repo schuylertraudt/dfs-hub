@@ -100,6 +100,24 @@ def _fast_ok(contest: Contest) -> bool:
         and contest.lineup_mode == "best_ball"
 
 
+# compare-exchange networks for small widths (much faster than np.sort on many tiny rows)
+_NETWORKS = {1: [], 2: [(0, 1)], 3: [(0, 1), (1, 2), (0, 1)], 4: [(0, 1), (2, 3), (0, 2), (1, 3), (1, 2)],
+             5: [(0, 1), (3, 4), (2, 4), (2, 3), (0, 3), (0, 2), (1, 4), (1, 3), (1, 2)]}
+
+
+def sort_desc(b: np.ndarray) -> np.ndarray:
+    """Sort the last axis in descending order."""
+    w = b.shape[-1]
+    if w not in _NETWORKS:
+        return -np.sort(-b, axis=-1)
+    cols = [b[..., k] for k in range(w)]
+    for i, j in _NETWORKS[w]:
+        hi = np.maximum(cols[i], cols[j])
+        cols[j] = np.minimum(cols[i], cols[j])
+        cols[i] = hi
+    return np.stack(cols, axis=-1)
+
+
 def group_best(x: np.ndarray, pattern: tuple, contest: Contest) -> np.ndarray:
     """Best-ball totals for x (..., R) whose columns follow `pattern` (positions,
     grouped). Equivalent to the greedy solver for laminar, unit-multiplier
@@ -110,7 +128,7 @@ def group_best(x: np.ndarray, pattern: tuple, contest: Contest) -> np.ndarray:
     for p in contest.positions:
         cols = [k for k, q in enumerate(pattern) if q == p]
         if cols:
-            blocks[p] = -np.sort(-x[..., cols[0]:cols[-1] + 1], axis=-1)
+            blocks[p] = sort_desc(x[..., cols[0]:cols[-1] + 1])
     total = np.zeros(lead, np.float32)
     ptr = {}
     flex = []

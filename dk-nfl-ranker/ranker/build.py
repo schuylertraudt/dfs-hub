@@ -87,12 +87,14 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
     df = df.join(ap.table)
     df = df.sort_values("pre_rank")
     cols = list(df.index)
-    pts = P[:, [pool.index.get_loc(i) for i in cols]]
+    n_pub = min(int(priors["sim"].get("n_publish", P.shape[0])), P.shape[0])
+    pts = P[:n_pub, [pool.index.get_loc(i) for i in cols]]
+    T = T[:n_pub]
     players = df[[c for c in PLAYER_FIELDS if c in df.columns]]
 
     warnings = list(norm_meta.get("warnings", [])) + contest_warnings(contest)
     card = ap.scorecard
-    if card["published"] != "optimized":
+    if card["published"] not in ("optimized", "previous"):
         warnings.append(f"optimized list did not beat the {card['published']} baseline on held-out drafts; "
                         f"published the {card['published']} order")
     card["deviations"] = deviations(df)
