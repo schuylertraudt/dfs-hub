@@ -18,8 +18,8 @@ the largest expected loss from waiting,
     loss(c) = (1 - a_c) * max(v_c - R_pos(c), 0)   (+ tiny v_c tie-break)
 with a_c = P(c survives to my next pick | available now) from the field pods'
 pick distribution and R_pos = best value at c's position likely (a >= 0.5) to
-be there next time. Players are listed by the median pick at which I took them
-(taken in >= min_share of drafts), then the rest by value.
+be there next time. The list blends my median pick (players I draft) with
+max(value rank, the pick by which the field has taken him in half the pods).
 """
 
 from __future__ import annotations
@@ -123,27 +123,6 @@ def pre_rank(pool: pd.DataFrame, points: np.ndarray, T: np.ndarray, adp: np.ndar
     return out
 
 
-def value_to_pick(score: np.ndarray, med: np.ndarray, share: np.ndarray, n_picks: int,
-                  min_share: float = 0.05) -> np.ndarray:
-    """Pick at which my drafter takes a player of this value: weighted straight-line fit of
-    median pick on value rank, over the players I draft in >= min_share of drafts. Value ranks
-    are stable across seeds and a line has no edges, so a player near the end of the fitted
-    range doesn't fall off a cliff when the set of drafted players shifts (a fitted curve with a
-    hard end did, swinging players ~15 spots)."""
-    alive = score > -1e8
-    out = np.full(len(score), 10.0 * n_picks + 1e3)
-    vr = np.full(len(score), np.nan)
-    vr[alive] = np.argsort(np.argsort(-score[alive])) + 1.0
-    sup = (share >= min_share) & np.isfinite(med) & alive
-    b, a = 1.0, 0.0
-    if sup.sum() >= 3 and np.ptp(vr[sup]) > 0:
-        b, a = np.polyfit(vr[sup], med[sup], 1, w=np.sqrt(share[sup]))
-        if not b > 0:
-            b, a = 1.0, 0.0
-    out[alive] = a + b * vr[alive]
-    return out
-
-
 def availability_curves(field: FieldDraft, n_picks: int) -> np.ndarray:
     """avail[p, k] = P(player p still undrafted after overall pick k), k = 0..n_picks."""
     pk = field.pick_no
@@ -164,7 +143,7 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
     since bench worth depends on which starters he can cover (a backup QB covers one slot).
     ceiling: per-player p90; orders players who can't help by upside over positional replacement.
     share_full: share of my simulated drafts at which a player is placed fully at his median pick.
-    min_share: players I take in fewer drafts don't shape the value -> pick curve."""
+    min_share: unused (kept for config compatibility)."""
     from .contest import _max_matching
     from .field import simulate_pods
 
@@ -374,11 +353,10 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
     # Order = the pick at which I'd take him, as one continuous key (no cutoffs: a cutoff makes a
     # player whose value or share sits near it jump between distant parts of the list on noise).
     #   planned  = my_median_pick: when my simulated drafter takes him
-    #   fallback = value_pick: the pick at which my drafter takes players of his (shrunk) value,
-    #              read off a straight-line fit of median pick on value rank over the players
-    #              I draft (value_to_pick).
-    #              Field ADP plays no part: a player the field takes early but I don't want
-    #              must not sit above players I do want (the list is DK's autopick order).
+    #   fallback = max(value rank, risk_pick): his (shrunk) value rank against the pool, but
+    #              not before the pick by which the field has taken him in half the pods.
+    #              Field ADP only ever pushes a player down: one the field takes early but I
+    #              don't want must not sit above players I do want (the list is DK's autopick order).
     #              The tail score is value; for clearly negative values (players
     #              who can't help) ceiling over positional replacement phases in, because among
     #              them the value differences are noise and upside is what matters.
@@ -407,7 +385,19 @@ def draft_order(pool: pd.DataFrame, value: np.ndarray, adp: np.ndarray, field: F
     out["tail_score"] = np.where(fin, k * vv + (1 - k) * prior, -1e9)
     w = np.clip(out["my_share"].to_numpy() / share_full, 0.0, 1.0)
     planned = np.where(np.isfinite(out["my_median_pick"]), out["my_median_pick"], 0.0)
-    out["value_pick"] = value_to_pick(out["tail_score"].to_numpy(), med, share, n_picks, min_share)
+    # value rank: shrunk value against the whole pool (stable across seeds)
+    ts = out["tail_score"].to_numpy()
+    alive = ts > -1e8
+    vrank = np.full(len(pool), 10.0 * n_picks + 1e3)
+    vrank[alive] = np.argsort(np.argsort(-ts[alive])) + 1.0
+    out["value_pick"] = vrank
+    # not before the field puts him at risk: the pick by which the field has taken him in half
+    # the pods (past the last pick if never). A player the field leaves alone can wait, so a
+    # high value alone doesn't list him early; one the field takes early but I don't want stays
+    # down at his value rank.
+    gone = avail[:, 1:] < 0.5
+    out["risk_pick"] = np.where(gone.any(1), gone.argmax(1) + 1, n_picks + 1).astype(float)
+    out["value_pick"] = np.maximum(out["value_pick"].to_numpy(), out["risk_pick"].to_numpy())
     out["order_key"] = w * planned + (1 - w) * out["value_pick"].to_numpy()
     order = list(out.sort_values(["order_key", "tail_score"], ascending=[True, False]).index)
     out["pre_rank"] = pd.Series(np.arange(1, len(order) + 1), index=order)

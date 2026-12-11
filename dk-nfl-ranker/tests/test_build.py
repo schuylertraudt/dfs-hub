@@ -202,15 +202,6 @@ def test_unwanted_players_never_above_wanted(slate_state):
         assert order["pre_rank"].to_numpy()[unwanted].min() > np.median(order["pre_rank"].to_numpy()[wanted])
 
 
-def test_value_to_pick_is_monotone():
-    from ranker.rank import value_to_pick
-    score = np.array([1.0, 0.5, 0.3, 0.2, 0.0, -0.1, -0.5, -1e9])
-    med = np.array([2.0, 8.0, 15.0, np.inf, 30.0, np.inf, np.inf, np.inf])
-    share = np.array([0.4, 0.3, 0.5, 0.0, 0.2, 0.0, 0.0, 0.0])
-    vp = value_to_pick(score, med, share, 42)
-    assert (np.diff(vp[:7]) > 0).all() and vp[7] > vp[6]
-
-
 @pytest.mark.parametrize("slate", ["main", "primetime"])
 def test_draft_order_builds_sane_rosters(slate_state, slate):
     """Regression: the simulated drafter used to take 3 TEs (scarcity without roster needs),

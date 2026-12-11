@@ -119,5 +119,5 @@ rank:
   n_base: 60             # field rosters used as swap bases; each player is swapped in for every same-position member and averaged
   leverage_weight: 0.2   # score = g + w x leverage x clip(g / 0.10, 0, 1), g = gain / max|gain|; no leverage for players who don't add value
   my_drafts_per_slot: 40 # simulated drafts per slot for the pre_rank draft order
-  share_full: 0.5        # pre_rank key blends from the value -> pick line to my median pick as my share of drafts rises to this
-  min_share: 0.05        # players I take in fewer drafts don't shape the value -> pick curve that places players I rarely draft
+  share_full: 0.5        # pre_rank key blends from max(value rank, field risk pick) to my median pick as my share of drafts rises to this
+  min_share: 0.05        # unused (kept for config compatibility)
