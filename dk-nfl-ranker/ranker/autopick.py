@@ -390,6 +390,17 @@ def field_models(pool: pd.DataFrame, points: np.ndarray, contest: Contest, cfg: 
     return out
 
 
+def field_thresholds(pods: dict, points: np.ndarray, positions: np.ndarray, contest: Contest) -> np.ndarray:
+    """Per-sim top-1% cutoff of each field model's full pod rosters scored on `points`, averaged
+    over the models (for a different sim set than the optimizer's, e.g. the published one)."""
+    out = []
+    for ros in pods.values():
+        full = ros[(ros >= 0).sum(1) == contest.roster_size]
+        sc = roster_scores(points, full, positions, contest)
+        out.append(np.quantile(sc, 1.0 - contest.target_percentile, axis=1))
+    return np.mean(out, axis=0).astype(np.float32)
+
+
 def set_thresholds(engine: Engine, fields: list[FieldModel], points: np.ndarray, positions: np.ndarray,
                    contest: Contest, n_pods: int, rng: np.random.Generator) -> dict:
     """Per field model: simulate n_pods pods, T[s] = top-1% cutoff of its full rosters in sim s.
@@ -413,7 +424,8 @@ class AutopickResult:
     table: pd.DataFrame                      # per player: pre_rank, my_share, my_median_pick
     scorecard: dict
     fields: list = field(default_factory=list)
-    T: np.ndarray | None = None              # per-sim cutoff, mean over field models (published)
+    T: np.ndarray | None = None              # per-sim cutoff on the optimizer's sims, mean over field models
+    pods: dict | None = None                 # field model name -> simulated pod rosters
 
 
 def roster_profile(keys: list, positions: np.ndarray, contest: Contest) -> dict:
@@ -539,4 +551,4 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_a
         card["held_out"][k]["mean_points"] = round(float(roster_scores(pts_te, arr, positions, contest).mean()), 2)
         card["held_out"][k]["rosters"] = roster_profile(v.rosters, positions, contest)
     T_mean = np.mean([f.T for f in fields], axis=0).astype(np.float32)
-    return AutopickResult(L, use, table, card, fields, T_mean)
+    return AutopickResult(L, use, table, card, fields, T_mean, pods)

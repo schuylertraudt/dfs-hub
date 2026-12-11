@@ -64,8 +64,10 @@ cv:
   DST: 0.80
 cv_scale:
   window: 10          # +/- ECR ranks at the same position
-  clamp: [0.75, 1.5]
+  shrink: 0.5         # RB/WR/TE: scale = 1 + shrink x (ECR spread / neighbours' spread - 1)
+  clamp: [0.85, 1.25]
   std_floor: 0.5      # floor on the neighbourhood median rank_std
+  qb_rush_slope: 1.5  # QB: scale = 1 + slope x (rushing share of projected points - median QB share)
 
 # --- Correlation (Phase 3) ----------------------------------------------------
 correlation:
@@ -111,6 +113,7 @@ dst:
 
 # --- Pre-rank: autopick list optimizer (autopick.py) -----------------------------
 autopick:
+  correlated: false      # pre-rank ignores stacking (sims without correlation); the live draft tab keeps it
   hit_softness: 5.0      # points: P(top 1%) counts Phi((score - T) / h) per sim, not 0/1 (near-misses count partly; far less noise)
   threshold_pods: 600    # simulated pods per field model for its top-1% cutoff
   drafts_per_slot: 60    # training drafts per field model per draft slot

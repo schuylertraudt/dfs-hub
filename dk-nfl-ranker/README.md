@@ -33,7 +33,7 @@ Approved Phase 0 decisions, as implemented (values in `ranker/priors.yaml`):
 ## Phase 3: simulation
 `python -m ranker.sim <snapshot> [--slate main]` prints the sanity report (sample: `docs/PHASE3_SANITY_2026w14.txt`).
 - `ranker/correlation.py`: depth roles from within-team ECR order, prior matrix, nearest-correlation repair (Higham 2002).
-- `ranker/sim.py`: CV = position prior x ECR-spread scale. Zero-inflated lognormal (miss = 1 - p_play) through a Gaussian copula,
+- `ranker/sim.py`: CV = position prior x scale. RB/WR/TE: scale = 1 + 0.5 x (ECR rank spread / neighbours' spread - 1), clamped to 0.85-1.25 (expert disagreement is weak evidence of volatility). QB: scale = 1 + 1.5 x (rushing share of projected points - median QB share), same clamp (rushing is a QB's extra upside). Zero-inflated lognormal (miss = 1 - p_play) through a Gaussian copula,
   built per game block. Yardage bonuses apply to simulated yardage (projected yards x outcome / mean).
   Seeded per season/week/contest/slate.
 
@@ -51,8 +51,8 @@ DK's contest page offers a pre-draft rankings CSV (ID, Name, Position, ADP, Team
 ## Phase 4: pre-rank (autopick list) and export
 `python -m ranker.build [--from-snapshot DIR] [--slate main]` builds and publishes every slate of the contest to `out/`.
 
-The pre-rank is the list you enter in DK, and DK autopicks from it. It is optimized as exactly that.
-**Assumption:** DK autopick takes the highest-listed player who keeps the roster legal.
+The pre-rank is a guide for live drafting: take the highest-ranked available player. It is optimized as exactly that, a list drafted top-down (the same rule DK autopick uses: highest-listed legal player).
+**No stacking in the pre-rank.** A static list can't condition on the roster you've built, so it is optimized on sims with correlation switched off (`autopick.correlated: false`): each player keeps his own distribution and ceiling, teammates no longer move together. The published `sims.bin` stays correlated, so the Live draft tab still credits a stack once you hold a teammate.
 
 - `ranker/autopick.py`
   - **Draft engine.** Snake draft with fixed field boards. Field drafters take the first legal player on their board: slots, caps, the 2-team rule, and no starving the pod of a position. My drafter takes the highest-listed legal player.
@@ -82,7 +82,7 @@ The pre-rank is the list you enter in DK, and DK autopicks from it. It is optimi
   (int16 LE, x10, row-major; thresholds = mean of the field models' per-sim cutoffs), `out/index.json`. Writes are atomic. Rank changes come from the previous build.
 - Locked slates (first kickoff passed) are not rebuilt. On API failure, published slates are marked stale.
 - Sims: 10,000 per slate for the optimizer (`sim.n_sims`); the first 5,000 are published to `sims.bin` (`sim.n_publish`).
-- Build time: about 3 min per main slate, 2 min primetime, plus ~90 s for the BettingPros pull.
+- Build time: about 3 min per slate, plus ~90 s for the BettingPros pull.
 
 ## Phase 5: frontend
 

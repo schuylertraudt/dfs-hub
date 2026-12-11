@@ -469,7 +469,7 @@ function renderBanners() {
     const others = Object.keys(ho).filter((k) => k !== sc.published && k !== 'previous')
       .map((k) => `${esc(k)} order ${ho[k].p_top1.toFixed(2)}%`).join(', ');
     const qb1 = pub.rosters && pub.rosters.QB ? Math.round(100 * (pub.rosters.QB['1'] || 0)) : null;
-    b.appendChild(el('div', 'b-info', `Autopick test on held-out drafts: this list reaches the top 1% in ${pub.p_top1.toFixed(2)}% of drafts (${others}).`
+    b.appendChild(el('div', 'b-info', `Draft test on held-out drafts (no stacking): this list reaches the top 1% in ${pub.p_top1.toFixed(2)}% of drafts (${others}).`
       + (qb1 != null ? ` One QB on ${qb1}% of its rosters.` : '')));
   }
   if (m.slate.lock_ts && now < m.slate.lock_ts) b.appendChild(el('div', 'b-info', `Locks ${new Date(m.slate.lock_ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`));

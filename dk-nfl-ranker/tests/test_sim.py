@@ -113,7 +113,23 @@ def test_cv_scale_clamped(week):
     by = dict(zip(df["name"], s))
     assert by["Bryce Young"] == hi          # rank_std 1.71, well above QB neighbours
     assert by["Brock Purdy"] == lo          # rank_std 0.47
-    assert by["Joe Burrow"] == pytest.approx(1.15 / 0.94)
+    assert by["Joe Burrow"] == pytest.approx(1 + PRIORS["cv_scale"]["shrink"] * (1.15 / 0.94 - 1))
+
+
+def test_qb_cv_follows_rushing(week):
+    """QB volatility comes from rushing share, not expert disagreement: a pocket passer with a
+    wide ECR spread (Young) is no longer the most volatile QB."""
+    from ranker.contest import load_contest
+    from ranker.scoring import score_table
+    sc = load_contest("dk_battle_royale").scoring
+    df, _ = week
+    df = score_table(df, sc, PRIORS)
+    s = cv_scale(df, PRIORS, sc)
+    by = dict(zip(df["name"], s))
+    lo, hi = PRIORS["cv_scale"]["clamp"]
+    assert s.between(lo, hi).all()
+    assert by["Bryce Young"] < 1.0 < by["Jayden Daniels"]
+    assert by["Josh Allen"] > by["Jared Goff"]
 
 
 @pytest.mark.parametrize("mean,cv", [(20.0, 0.40), (12.0, 0.55), (9.0, 0.65), (6.0, 0.75), (8.0, 1.1)])
@@ -194,3 +210,23 @@ def test_points_space_calibration(target, cv1, p1, cv2, p2):
 
 def test_no_correlation_for_certain_scratch():
     assert copula_rho(0.45, 0.4, 0.0, 0.6, 0.98) == 0.0
+
+
+def test_uncorrelated_sims_keep_marginals(week):
+    """The pre-rank's sims switch correlation off; each player's own distribution is unchanged."""
+    from ranker.contest import load_contest
+    from ranker.sim import prepare, simulate
+    from ranker.slate import build_slates, slate_players
+    br = load_contest("dk_battle_royale")
+    df, meta = week
+    sl = build_slates(meta["games"], ["primetime"])[0][0]
+    pool = prepare(df, slate_players(df[df["position"].isin(br.positions)], sl).index, br.scoring, PRIORS)
+    a = simulate(pool, br.scoring, PRIORS, n_sims=4000, seed=1).points
+    b = simulate(pool, br.scoring, PRIORS, n_sims=4000, seed=1, correlated=False).points
+    qb = int(np.argmax((pool["position"] == "QB").to_numpy() * pool["mean_base"].to_numpy()))
+    mates = np.nonzero(((pool["team"] == pool["team"].iloc[qb]) & (pool["position"] == "WR")).to_numpy())[0]
+    wr = mates[np.argmax(pool["mean_base"].to_numpy()[mates])]
+    assert np.corrcoef(a[:, qb], a[:, wr])[0, 1] > 0.25
+    assert abs(np.corrcoef(b[:, qb], b[:, wr])[0, 1]) < 0.06
+    live = pool["mean_base"].to_numpy() > 3
+    assert np.allclose(a.mean(0)[live], b.mean(0)[live], rtol=0.06)

@@ -26,7 +26,7 @@ from .config import ROOT, load_priors
 from .contest import contest_warnings, load_contest
 from .export import mark_stale, publish_slate, slate_dir_name, update_index
 from . import dk_adp
-from .autopick import build_list, value_order
+from .autopick import build_list, field_thresholds, value_order
 from .field import ADP_METHOD, field_adp
 from .fp_client import FPError
 from .ingest import ingest
@@ -92,6 +92,7 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
     t0 = time.time()
     pool_idx = slate_players(full[full["position"].isin(contest.positions)], slate).index
     pool = prepare(full, pool_idx, contest.scoring, priors)
+    # published sims (live draft tab): correlated, so stacks count once you hold a teammate
     res = simulate(pool, contest.scoring, priors, seed=seed)
     P = res.points
     cfg = priors["autopick"]
@@ -100,8 +101,12 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
     real = real_adp(pool, slate, adp_file, model_adp, warnings)
     adp = real[0] if real else model_adp
     prev = prev_list_fn(pool) if prev_list_fn else None
-    ap = build_list(pool, P, contest, adp, cfg, seed + 1, prev_list=prev, log=log, real_adp=real is not None)
-    T = ap.T
+    # pre-rank sims: same marginals, correlation on only if autopick.correlated. A static list can't
+    # condition on the roster you've built, so stacking is left to the live tab.
+    corr = bool(cfg.get("correlated", False))
+    P_rank = P if corr else simulate(pool, contest.scoring, priors, seed=seed + 7, correlated=False).points
+    ap = build_list(pool, P_rank, contest, adp, cfg, seed + 1, prev_list=prev, log=log, real_adp=real is not None)
+    T = ap.T if corr else field_thresholds(ap.pods, P, pool["position"].to_numpy(), contest)
 
     df = pool.copy()
     df["mean"] = P.mean(0)
@@ -151,8 +156,9 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
         "threshold": {"mean": float(T.mean()), "p10": float(np.percentile(T, 10)),
                       "p50": float(np.percentile(T, 50)), "p90": float(np.percentile(T, 90)),
                       "method": "per sim: top-1% cutoff of each field model's simulated rosters, averaged"},
-        "rank": {"pre_rank": "autopick list optimized for P(top 1%) over simulated drafts against an "
-                             "ensemble of field models; checked on held-out drafts and sims",
+        "rank": {"pre_rank": "list optimized for P(top 1%) when drafted top-down, over simulated drafts "
+                             "against an ensemble of field models; " + ("correlated" if corr else
+                             "uncorrelated (no stacking)") + " sims; checked on held-out drafts and sims",
                  **{k: v for k, v in cfg.items() if k != "fields"}},
         "scorecard": card,
         "market": {k: v for k, v in norm_meta.get("market", {}).items() if k != "games"},

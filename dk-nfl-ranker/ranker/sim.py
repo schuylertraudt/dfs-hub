@@ -56,10 +56,18 @@ class SimResult:
 # marginals
 # --------------------------------------------------------------------------- #
 
-def cv_scale(full: pd.DataFrame, priors: dict) -> pd.Series:
-    """Computed on the full week table (ECR ranks span all games)."""
+def cv_scale(full: pd.DataFrame, priors: dict, scoring: dict | None = None) -> pd.Series:
+    """Volatility multiplier on the position's prior CV. Computed on the full week table.
+
+    RB/WR/TE: expert disagreement. raw = the player's ECR rank spread / the median spread of
+    same-position players within +/-window ranks; scale = 1 + shrink x (raw - 1), clamped. Experts
+    disagreeing about a player is weak evidence that his weekly outcome is more volatile, so the
+    effect is shrunk and capped.
+    QB (when scoring is given): rushing share of projected points, the source of a QB's extra
+    upside. scale = 1 + qb_rush_slope x (share - median share of ECR-ranked QBs), clamped."""
     cfg = priors["cv_scale"]
     w, (lo, hi), floor = int(cfg["window"]), cfg["clamp"], float(cfg["std_floor"])
+    shrink = float(cfg.get("shrink", 1.0))
     out = pd.Series(1.0, index=full.index)
     for pos, g in full.groupby("position"):
         ranked = g[~g["ecr_imputed"].astype(bool) & g["ecr_std"].notna()]
@@ -67,7 +75,19 @@ def cv_scale(full: pd.DataFrame, priors: dict) -> pd.Series:
         for idx, r, s in zip(ranked.index, rk, sd):
             near = sd[np.abs(rk - r) <= w]
             denom = max(float(np.median(near)), floor)
-            out[idx] = float(np.clip(s / denom, lo, hi))
+            out[idx] = float(np.clip(1 + shrink * (s / denom - 1), lo, hi))
+    slope = cfg.get("qb_rush_slope")
+    if scoring is not None and slope is not None and "dk_mean" in full:
+        lin = scoring.get("linear", {})
+        qb = full["position"] == "QB"
+        m = full["dk_mean"].where(full["dk_mean"] > 0)
+        share = ((full["rush_yds"].fillna(0) * float(lin.get("rush_yds", 0))
+                  + full["rush_td"].fillna(0) * float(lin.get("rush_td", 0))) / m).clip(0, 1)
+        ref = qb & ~full["ecr_imputed"].astype(bool) & share.notna()
+        if ref.any():
+            center = float(share[ref].median())
+            v = (1 + float(slope) * (share - center)).clip(lo, hi).fillna(1.0)
+            out[qb] = v[qb]
     return out
 
 
@@ -136,7 +156,7 @@ def prepare(full: pd.DataFrame, pool_index, scoring: dict, priors: dict) -> pd.D
         # players with betting-market lines lean less on ECR
         w = np.where(full["market_stats"].to_numpy() > 0, w, float(pj.get("ecr_blend_no_market", w)))
     full = blend_with_ecr(full, w)
-    full["cv_scale"] = cv_scale(full, priors)
+    full["cv_scale"] = cv_scale(full, priors, scoring)
     full["cv"] = full["position"].map({k: float(v) for k, v in priors["cv"].items()}) * full["cv_scale"]
     pool = full.loc[pool_index].copy()
     pool["mean_base"] = pool["dk_mean"].clip(lower=0.0)
@@ -167,7 +187,7 @@ def correlated_normals(C: np.ndarray, n_sims: int, rng: np.random.Generator) -> 
 
 
 def simulate(pool: pd.DataFrame, scoring: dict, priors: dict, n_sims: int | None = None,
-             seed: int | None = None) -> SimResult:
+             seed: int | None = None, correlated: bool = True) -> SimResult:
     n_sims = int(n_sims or priors["sim"]["n_sims"])
     seed = int(priors["sim"]["seed"] if seed is None else seed)
     rng = np.random.default_rng(seed)
@@ -175,7 +195,7 @@ def simulate(pool: pd.DataFrame, scoring: dict, priors: dict, n_sims: int | None
     space = priors["correlation"].get("target_space", "copula")
     C_cop = (calibrate_to_points(C_raw, pairs, pool["cv"].to_numpy(float), pool["p_play"].to_numpy(float))
              if space == "points" and len(pairs) else C_raw)
-    C = nearest_correlation(C_cop)
+    C = nearest_correlation(C_cop) if correlated else np.eye(len(pool))
     Z = correlated_normals(C, n_sims, rng)
     U = ndtr(Z)
     mean = pool["mean_base"].to_numpy(float)
