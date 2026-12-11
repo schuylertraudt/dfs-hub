@@ -23,6 +23,11 @@
       <div class="chips" data-for="pre"></div>
       <button id="copy" class="small">Copy list</button>
     </div>
+    <div class="bar">
+      <label class="small btnlike">Upload DK ADP<input id="adpFile" type="file" accept=".csv,text/csv" hidden></label>
+      <a id="dkCsv" class="small btnlike" hidden download>DK rankings CSV</a>
+      <span id="adpMsg" class="d"></span>
+    </div>
     <p class="hint">Enter this order in DK; it is built to be drafted on autopick. "auto 35% @12": on autopick this list drafts him in 35% of simulated drafts, around pick 12.</p>
     <ol id="prelist" class="list"></ol>
   </section>

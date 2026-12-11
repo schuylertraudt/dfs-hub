@@ -301,6 +301,7 @@ function chips(container, key) {
 // ------------------------------------------------------------------ pre-rank view
 function renderPre() {
   chips('pre', 'posPre');
+  renderAdp();
   const ol = $('#prelist'); ol.innerHTML = '';
   const frag = document.createDocumentFragment();
   for (const p of st.players) {
@@ -521,6 +522,7 @@ async function init() {
   $('#reset').onclick = () => { if (confirm('Clear this draft?')) { st.draft.mine = []; st.draft.taken = []; st.draft.hist = []; saveDraft(); renderLive(); } };
   let qt = null;
   $('#q').oninput = (e) => { st.q = e.target.value; clearTimeout(qt); qt = setTimeout(renderLive, 120); };
+  $('#adpFile').onchange = (e) => uploadAdp(e.target.files[0]).finally(() => { e.target.value = ''; });
   $('#copy').onclick = async () => {
     const txt = st.players.filter((p) => st.posPre === 'ALL' || p.position === st.posPre)
       .map((p) => `${p.pre_rank}. ${p.name} ${p.position} ${p.team}`).join('\n');
@@ -624,6 +626,30 @@ async function rebuildClick() {
   const msg = body.error || `Rebuild refused (HTTP ${r.status})`;
   try { rbShow(await apiStatus()); } catch (e) { b.disabled = false; }
   m.textContent = msg; m.className = 'bad';
+}
+// DraftKings pre-draft rankings file (Download on the DK contest page): DK's own ADP for the field.
+async function uploadAdp(file) {
+  const m = $('#adpMsg');
+  if (!file || !st.meta) return;
+  const slate = st.meta.slate.id;
+  m.textContent = 'Uploading...'; m.className = 'd';
+  try {
+    const r = await fetch(API + 'adp?slate=' + encodeURIComponent(slate),
+      { method: 'POST', headers: { 'X-DKR': 'adp', 'Content-Type': 'text/csv' }, body: await file.text(), cache: 'no-store' });
+    const b = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(b.error || `HTTP ${r.status}`);
+    m.textContent = `Saved for ${slate}: ${b.with_adp} players with ADP. Rebuild to use it.`;
+  } catch (e) { m.textContent = 'Upload failed: ' + e.message; m.className = 'bad'; }
+}
+function renderAdp() {
+  const a = $('#dkCsv'), m = st.meta;
+  const f = m && m.files && m.files.dk_rankings;
+  a.hidden = !f;
+  if (f) a.href = DATA + st.dir + '/' + f;
+  const d = m && m.dk_adp;
+  $('#adpMsg').textContent = d ? `DK ADP in use (uploaded ${new Date(d.uploaded_ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })})`
+    : 'Field ADP: model (no DK file uploaded for this slate)';
+  $('#adpMsg').className = 'd';
 }
 function showErr(e) { $('#banners').appendChild(el('div', 'b-bad', esc(e.message || String(e)))); }
 

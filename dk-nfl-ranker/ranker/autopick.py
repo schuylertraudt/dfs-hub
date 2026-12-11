@@ -378,13 +378,15 @@ def settle(st: ListState, ref_rank: np.ndarray, reach: int) -> int:
 # --------------------------------------------------------------------------- #
 
 def field_models(pool: pd.DataFrame, points: np.ndarray, contest: Contest, cfg: list[dict],
-                 ecr_adp: np.ndarray) -> list[FieldModel]:
+                 field_adp: np.ndarray, real_adp: bool = False) -> list[FieldModel]:
     mean = points.mean(0)
     proj_adp = value_order(mean, pool, contest)
     out = []
     for f in cfg:
-        adp = ecr_adp if f["order"] == "ecr" else proj_adp
-        out.append(FieldModel(f["name"], adp, float(f["sd"]), float(f["slope"]), float(f.get("weight", 1.0))))
+        adp = field_adp if f["order"] in ("adp", "ecr") else proj_adp
+        w = float(f.get("weight_real_adp", f.get("weight", 1.0)) if real_adp else f.get("weight", 1.0))
+        if w > 0:
+            out.append(FieldModel(f["name"], adp, float(f["sd"]), float(f["slope"]), w))
     return out
 
 
@@ -424,8 +426,8 @@ def roster_profile(keys: list, positions: np.ndarray, contest: Contest) -> dict:
     return out
 
 
-def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, ecr_adp: np.ndarray, cfg: dict,
-               seed: int, prev_list: list | None = None, log=None) -> AutopickResult:
+def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_adp: np.ndarray, cfg: dict,
+               seed: int, prev_list: list | None = None, log=None, real_adp: bool = False) -> AutopickResult:
     """cfg = priors['autopick']. prev_list: last published order (pool row indices, best first)."""
     import time
     t0 = time.time()
@@ -433,7 +435,7 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, ecr_adp
     positions = pool["position"].to_numpy()
     S, N = points.shape
     engine = Engine(pool, contest)
-    fields = field_models(pool, points, contest, cfg["fields"], ecr_adp)
+    fields = field_models(pool, points, contest, cfg["fields"], field_adp, real_adp)
     pods = set_thresholds(engine, fields, points, positions, contest, int(cfg["threshold_pods"]), rng)
     perm = rng.permutation(S)
     train_s, test_s = np.sort(perm[: S // 2]), np.sort(perm[S // 2:])
@@ -444,7 +446,7 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, ecr_adp
     bank_te = make_bank(fields, contest, int(cfg["test_drafts_per_slot"]), rng)
 
     mean = points.mean(0)
-    bases = {"ecr": list_from_rank(ecr_adp), "projection": list_from_rank(value_order(mean, pool, contest))}
+    bases = {"adp": list_from_rank(field_adp), "projection": list_from_rank(value_order(mean, pool, contest))}
     if prev_list is not None and len(prev_list):
         # last published list; players new to the pool go in at their projection-order position
         merged = [int(i) for i in prev_list if 0 <= int(i) < N]
@@ -463,7 +465,7 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, ecr_adp
                            max_passes=int(cfg["max_passes"]), time_budget_s=float(cfg["time_budget_s"]), log=log)
     reach = min(int(st.rank[st.choices[st.choices >= 0]].max()) + 6, N - 1)
     j_before = score(st, bank_tr)
-    n_settle = settle(st, ecr_adp, reach)
+    n_settle = settle(st, field_adp, reach)
     assert abs(score(st, bank_tr) - j_before) < 1e-12
     if log:
         log(f"settle: {n_settle} swaps toward field ADP order, list reach {reach + 1}")
@@ -524,8 +526,9 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, ecr_adp
                          "mean_points": None}
                      for k in cands},
         "train": {"start": round(score(base_tr[start], bank_tr) * 100, 3), "optimized": round(score(st, bank_tr) * 100, 3)},
-        "fields": [{"name": f.name, "order": c["order"], "sd": f.sd_a, "slope": f.sd_b, "weight": f.weight,
-                    "threshold_mean": round(f.threshold_mean, 1)} for f, c in zip(fields, cfg["fields"])],
+        "adp_source": "DraftKings" if real_adp else "model (ECR-based)",
+        "fields": [{"name": f.name, "sd": f.sd_a, "slope": f.sd_b, "weight": f.weight,
+                    "threshold_mean": round(f.threshold_mean, 1)} for f in fields],
         "drafts": {"train": int(len(bank_tr.fid)), "held_out": int(D), "sims_each": int(S // 2)},
     }
     pts_te = points[test_s]

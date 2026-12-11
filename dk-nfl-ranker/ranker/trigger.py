@@ -3,6 +3,8 @@ behind the site's basic auth, as
 
     GET  /api/status    {"running", "cooldown_s", "last": {...}}
     POST /api/rebuild   starts `python -m ranker.schedule --force` in the background
+    POST /api/adp?slate=main   body = DraftKings pre-draft rankings CSV; validated and saved to
+                        data/adp/<slate>.csv for the next build (see dk_adp.py)
 
 It takes no parameters and runs only that one fixed command. Guards:
   * one build at a time (a live child process, or the build lock held by a cron run);
@@ -30,6 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import dk_adp
 from .config import ROOT
 
 COOLDOWN_S = 600
@@ -43,6 +46,7 @@ class Trigger:
         self.lock_path = data_dir / "schedule_state.lock"
         self.state_path = data_dir / "schedule_state.json"
         self.trig_path = data_dir / "trigger_state.json"
+        self.data_dir = data_dir
         self.log_path = log_path
         self.cooldown_s = cooldown_s
         self.proc: subprocess.Popen | None = None
@@ -125,18 +129,30 @@ def make_handler(trig: Trigger):
             self._send(404, {"error": "not found"})
 
         def do_POST(self):
-            if self.path.split("?")[0] != "/api/rebuild":
+            path = urlsplit(self.path)
+            if path.path not in ("/api/rebuild", "/api/adp"):
                 return self._send(404, {"error": "not found"})
-            if self.headers.get("X-DKR") != "rebuild":
+            want = "rebuild" if path.path == "/api/rebuild" else "adp"
+            if self.headers.get("X-DKR") != want:
                 return self._send(403, {"error": "missing X-DKR header"})
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc != self.headers.get("Host", ""):
                 return self._send(403, {"error": "cross-origin request refused"})
             n = int(self.headers.get("Content-Length") or 0)
-            if n:
-                self.rfile.read(min(n, 1024))
-            code, body = trig.start()
-            self._send(code, body)
+            if path.path == "/api/rebuild":
+                if n:
+                    self.rfile.read(min(n, 1024))
+                code, body = trig.start()
+                return self._send(code, body)
+            if n <= 0 or n > dk_adp.MAX_BYTES:
+                return self._send(413, {"error": "send the CSV file (at most 2 MB)"})
+            text = self.rfile.read(n).decode("utf-8", errors="replace")
+            slate = dict(p.split("=", 1) for p in path.query.split("&") if "=" in p).get("slate", "")
+            try:
+                info = dk_adp.save(trig.data_dir, slate, text)
+            except dk_adp.ADPError as e:
+                return self._send(400, {"error": str(e)})
+            self._send(200, {"saved": True, **info})
 
         def log_message(self, fmt, *args):
             sys.stderr.write(f"{self.log_date_time_string()} {fmt % args}\n")

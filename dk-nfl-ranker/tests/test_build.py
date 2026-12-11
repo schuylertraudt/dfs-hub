@@ -176,7 +176,7 @@ def test_end_to_end_build(fx, tmp_path):
     (snap / "manifest.json").write_text(json.dumps(fx["manifest"]))
     out = tmp_path / "out"
     now = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
-    built = run(from_snapshot=snap, out_root=out, now=now, priors=small_priors())
+    built = run(from_snapshot=snap, out_root=out, now=now, priors=small_priors(), data_dir=tmp_path / "nodata")
     assert len(built) == 2
     idx = json.loads((out / "index.json").read_text())
     assert [s["slate"] for s in idx["slates"]] == ["primetime", "main"]   # sorted by lock
@@ -199,7 +199,32 @@ def test_end_to_end_build(fx, tmp_path):
         best_base = max(v["p_top1"] for k, v in sc["held_out"].items() if k != "optimized")
         assert sc["held_out"][sc["published"]]["p_top1"] >= best_base - 1e-9
         assert meta["field_model"]["adp_noise_sd"] > 0
+    # DK ADP uploaded for main: field drafts from it, and a DK-format ranking file is published
+    data = tmp_path / "data"
+    from ranker import dk_adp
+    dk_adp.save(data, "main", (Path(__file__).parent / "fixtures" / "dk_predraft_main.csv").read_text(),
+                now=now.timestamp())
+    run(from_snapshot=snap, out_root=out, now=now, priors=small_priors(), slates=["main"], data_dir=data)
+    d = out / "2026-w14-dk_battle_royale-main"
+    meta = json.loads((d / "meta.json").read_text())
+    players = json.loads((d / "players.json").read_text())
+    assert meta["dk_adp"]["matched_ranked"] >= 0.8 and meta["scorecard"]["adp_source"] == "DraftKings"
+    assert meta["files"]["dk_rankings"] == "dk_rankings.csv"
+    rows = (d / "dk_rankings.csv").read_text().splitlines()
+    assert rows[0] == "ID,Name,Position,ADP,Team" and len(rows) == 601
+    top = min(players, key=lambda p: p["pre_rank"])
+    assert rows[1].split(",")[1] == top["name"]
+    jsn = next(p for p in players if p["name"] == "Jaxon Smith-Njigba")
+    assert jsn["field_adp"] == 1 and jsn["dk_adp"] == pytest.approx(1.441, abs=0.01)
+    # a file uploaded long before the slate is ignored, with a warning
+    dk_adp.save(data, "main", (Path(__file__).parent / "fixtures" / "dk_predraft_main.csv").read_text(),
+                now=now.timestamp() - 30 * 86400)
+    run(from_snapshot=snap, out_root=out, now=now, priors=small_priors(), slates=["main"], data_dir=data)
+    meta = json.loads((d / "meta.json").read_text())
+    assert meta["dk_adp"] is None and any("DK ADP file was uploaded before" in w for w in meta["warnings"])
+    assert not (d / "dk_rankings.csv").exists()
+
     # after primetime locks, a rebuild leaves it alone
     later = datetime(2026, 12, 11, 2, tzinfo=timezone.utc)
-    built2 = run(from_snapshot=snap, out_root=out, now=later, priors=small_priors())
+    built2 = run(from_snapshot=snap, out_root=out, now=later, priors=small_priors(), data_dir=tmp_path / "nodata")
     assert len(built2) == 1 and built2[0].endswith("main")

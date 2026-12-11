@@ -42,6 +42,12 @@ Approved Phase 0 decisions, as implemented (values in `ranker/priors.yaml`):
 - `ranker/market.py`: de-vigged over/under probability -> market mean per stat (Poisson for TDs, INTs, receptions; line + z x cv x line for yardage and attempts; anytime TD -> expected TDs = -ln(1 - p), split rush/rec by FP's split). Each stat is scaled to FP's level (median FP / market ratio) so the market moves players relative to each other. Blended stat = 0.4 FP + 0.6 market (`market.weight`). Uncovered players keep FP.
 - The DK mean is then pulled toward the mean the player's positional ECR rank implies (the k-th best projection for the player ranked k-th): `projection.ecr_blend` 0.25 with props, `ecr_blend_no_market` 0.4 without. Projected yardage is scaled with it so bonuses stay consistent.
 
+## DraftKings ADP (optional, recommended)
+DK's contest page offers a pre-draft rankings CSV (ID, Name, Position, ADP, Team). Download it and press **Upload DK ADP** on the site's pre-rank tab. The upload is saved for the slate shown (`data/adp/<slate>.csv`, via `POST /api/adp?slate=...`). Then press **Rebuild now**.
+- **Field model.** The simulated field drafts from DK's ADP. Players without an ADP come after every player with one, in model order. This replaces the ECR-based model ADP, which put Higgins at 63 (DK: 28) and Corum at 15 (DK: 32). The projection-order field model drops to half weight.
+- **Upload file.** The build writes `dk_rankings.csv`, which is DK's file reordered by pre_rank. Download it from the **DK rankings CSV** link and upload it to DK yourself. Nothing in this project contacts DraftKings.
+- **Matching.** Players are matched by name and position, then by last name, team and position. The build ignores a file, with a warning, if it was uploaded more than 6.5 days before the slate locks or if under 80% of its ranked players match the slate.
+
 ## Phase 4: pre-rank (autopick list) and export
 `python -m ranker.build [--from-snapshot DIR] [--slate main]` builds and publishes every slate of the contest to `out/`.
 

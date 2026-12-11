@@ -25,6 +25,7 @@ import pandas as pd
 from .config import ROOT, load_priors
 from .contest import contest_warnings, load_contest
 from .export import mark_stale, publish_slate, slate_dir_name, update_index
+from . import dk_adp
 from .autopick import build_list, value_order
 from .field import ADP_METHOD, field_adp
 from .fp_client import FPError
@@ -35,7 +36,7 @@ from .slate import build_slates, slate_players
 
 PLAYER_FIELDS = ["name", "short_name", "team", "opp", "home", "kickoff_ts", "position", "role",
                  "injury_status", "injury_type", "practice", "p_play", "mean", "p50", "p90", "p99",
-                 "ecr_rank", "ecr_tier", "field_adp", "proj_rank", "pre_rank", "my_share", "my_median_pick",
+                 "ecr_rank", "ecr_tier", "field_adp", "dk_adp", "proj_rank", "pre_rank", "my_share", "my_median_pick",
                  "field_drafted", "market_stats", "ecr_imputed", "cv"]
 
 
@@ -64,24 +65,50 @@ def deviations(df: pd.DataFrame, n: int = 12) -> list[dict]:
             for _, r in d.iterrows()]
 
 
+def real_adp(pool: pd.DataFrame, slate, adp_file, model_adp: np.ndarray, warnings: list) -> tuple:
+    """(field ADP rank, DK ADP values, DK rows per pool player, DK frame, info) from an uploaded DK
+    file, or None when there is none or it does not fit this slate (stale or another slate)."""
+    if adp_file is None:
+        return None
+    dk, info = adp_file
+    age_ok = slate.lock_ts is None or info.get("uploaded_ts", 0) >= slate.lock_ts - 6.5 * 86400
+    rows = dk_adp.match(dk, pool)
+    with_adp = dk.index[dk["ADP"].notna()]
+    covered = float(pd.Series(with_adp).isin(rows.dropna().astype(int)).mean())
+    if not age_ok:
+        warnings.append("DK ADP file was uploaded before this week's slate; using model ADP. Upload this week's file.")
+        return None
+    if covered < 0.8:
+        warnings.append(f"DK ADP file matches only {covered:.0%} of its ranked players to this slate; "
+                        "using model ADP. Upload the file for this slate.")
+        return None
+    rank, val = dk_adp.adp_rank(pool, dk, rows, model_adp)
+    info = {**info, "matched_ranked": round(covered, 3), "pool_matched": int(rows.notna().sum())}
+    return rank, val, rows, dk, info
+
+
 def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dict, seed: int,
-                prev_list_fn=None, log=None) -> tuple:
+                prev_list_fn=None, log=None, adp_file=None) -> tuple:
     t0 = time.time()
     pool_idx = slate_players(full[full["position"].isin(contest.positions)], slate).index
     pool = prepare(full, pool_idx, contest.scoring, priors)
     res = simulate(pool, contest.scoring, priors, seed=seed)
     P = res.points
     cfg = priors["autopick"]
-    adp = field_adp(pool, P.mean(0), contest)
+    warnings = list(norm_meta.get("warnings", [])) + contest_warnings(contest)
+    model_adp = field_adp(pool, P.mean(0), contest)
+    real = real_adp(pool, slate, adp_file, model_adp, warnings)
+    adp = real[0] if real else model_adp
     prev = prev_list_fn(pool) if prev_list_fn else None
-    ap = build_list(pool, P, contest, adp, cfg, seed + 1, prev_list=prev, log=log)
+    ap = build_list(pool, P, contest, adp, cfg, seed + 1, prev_list=prev, log=log, real_adp=real is not None)
     T = ap.T
 
     df = pool.copy()
     df["mean"] = P.mean(0)
     for q in (50, 90, 99):
         df[f"p{q}"] = np.percentile(P, q, axis=0)
-    df["field_adp"] = adp
+    df["field_adp"] = adp.astype(int)
+    df["dk_adp"] = real[1] if real else np.nan
     df["proj_rank"] = value_order(P.mean(0), pool, contest).astype(int)
     df["kickoff_ts"] = df["kickoff_ts"].astype("Int64")
     df = df.join(ap.table)
@@ -92,8 +119,11 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
     T = T[:n_pub]
     players = df[[c for c in PLAYER_FIELDS if c in df.columns]]
 
-    warnings = list(norm_meta.get("warnings", [])) + contest_warnings(contest)
     card = ap.scorecard
+    extra = {}
+    if real:
+        _, _, rows, dk, info = real
+        extra["dk_rankings.csv"] = dk_adp.rankings_csv(dk, rows, ap.table["pre_rank"].to_numpy())
     if card["published"] not in ("optimized", "previous"):
         warnings.append(f"optimized list did not beat the {card['published']} baseline on held-out drafts; "
                         f"published the {card['published']} order")
@@ -112,7 +142,9 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
                     "target_percentile": contest.target_percentile, "scoring": contest.scoring},
         "slate": {"id": slate.id, "label": slate.label, "teams": sorted(slate.teams),
                   "lock_ts": slate.lock_ts, "last_kickoff_ts": slate.last_kickoff_ts},
-        "adp_method": ADP_METHOD,
+        "adp_method": ("DraftKings ADP from the uploaded pre-draft rankings file; players without one follow "
+                       "in model order (" + ADP_METHOD + ")") if real else ADP_METHOD,
+        "dk_adp": ({k: v for k, v in real[4].items()} if real else None),
         # the live page's availability model uses the first field model's board noise
         "field_model": {"adp_noise_sd": float(f0["sd"]), "adp_noise_slope": float(f0["slope"]),
                         "models": card["fields"]},
@@ -131,15 +163,16 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
         "warnings": warnings,
         "stale": False,
     }
-    return players, pts, T, meta
+    return players, pts, T, meta, extra
 
 
 def run(season=None, week=None, from_snapshot=None, contest_name="dk_battle_royale", slates=None,
         out_root: Path | None = None, allow_locked=False, now: datetime | None = None,
-        priors: dict | None = None) -> list[str]:
+        priors: dict | None = None, data_dir: Path | None = None) -> list[str]:
     priors = priors or load_priors()
     contest = load_contest(contest_name)
     out_root = Path(out_root or ROOT / "out")
+    data_dir = Path(data_dir or ROOT / "data")
     now = now or datetime.now(timezone.utc)
     full, norm_meta, _snap = ingest(season, week, from_snapshot, priors)
     built, sl_list, warns = [], *build_slates(norm_meta["games"], slates or contest.slates)
@@ -150,10 +183,16 @@ def run(season=None, week=None, from_snapshot=None, contest_name="dk_battle_roya
             print(f"skip {name}: locked at {datetime.fromtimestamp(sl.lock_ts, timezone.utc).isoformat()}")
             continue
         seed = slate_seed(priors["sim"]["seed"], norm_meta["season"], norm_meta["week"], contest.name, sl.id)
-        players, pts, T, meta = build_slate(full, norm_meta, contest, sl, priors, seed,
-                                            prev_list_fn=lambda pool, n=name: previous_list(out_root, n, pool),
-                                            log=lambda m, n=name: print(f"[{n}] {m}", flush=True))
-        path = publish_slate(out_root, name, players, pts, T, meta)
+        try:
+            adp_file = dk_adp.load(data_dir, sl.id)
+        except dk_adp.ADPError as e:
+            adp_file = None
+            norm_meta["warnings"].append(f"DK ADP file for {sl.id} unreadable: {e}")
+        players, pts, T, meta, extra = build_slate(
+            full, norm_meta, contest, sl, priors, seed,
+            prev_list_fn=lambda pool, n=name: previous_list(out_root, n, pool),
+            log=lambda m, n=name: print(f"[{n}] {m}", flush=True), adp_file=adp_file)
+        path = publish_slate(out_root, name, players, pts, T, meta, extra)
         update_index(out_root, {
             "dir": name, "label": f"{contest.label} - {sl.label}", "contest": contest.name, "slate": sl.id,
             "season": norm_meta["season"], "week": norm_meta["week"], "lock_ts": sl.lock_ts,

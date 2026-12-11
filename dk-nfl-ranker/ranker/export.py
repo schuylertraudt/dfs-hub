@@ -2,6 +2,7 @@
 
 out/{season}-w{week}-{contest}-{slate}/
     meta.json        build info, contest, slate, ADP method, freshness, warnings, file layout
+    dk_rankings.csv  (when a DK pre-draft rankings file was uploaded) DK's file in pre_rank order
     players.json     one object per player, in sims column order (= pre_rank order)
     sims.bin         Int16 little-endian, DK points x 10, row-major [n_sims][n_players]
     thresholds.bin   Int16 little-endian, leaderboard threshold x 10 per sim [n_sims]
@@ -65,7 +66,7 @@ def players_records(df: pd.DataFrame) -> list[dict]:
 
 
 def publish_slate(out_root: Path, name: str, players: pd.DataFrame, points: np.ndarray, thresholds: np.ndarray,
-                  meta: dict) -> Path:
+                  meta: dict, extra_files: dict | None = None) -> Path:
     out_root.mkdir(parents=True, exist_ok=True)
     final = out_root / name
     stage = out_root / f".staging-{name}"
@@ -90,7 +91,10 @@ def publish_slate(out_root: Path, name: str, players: pd.DataFrame, points: np.n
     write_bin(stage / "sims.bin", points)
     write_bin(stage / "thresholds.bin", thresholds)
     (stage / "players.json").write_text(json.dumps(players_records(players), separators=(",", ":")))
+    for fname, text in (extra_files or {}).items():
+        (stage / fname).write_text(text)
     meta = {**meta, "files": {
+        **{k.split(".")[0]: k for k in (extra_files or {})},
         "players": "players.json",
         "sims": {"file": "sims.bin", "dtype": "int16-le", "scale": SCALE, "shape": [S, N],
                  "layout": "row-major: sims x players; column j = players.json[j]"},

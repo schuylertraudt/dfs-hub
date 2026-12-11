@@ -81,3 +81,27 @@ def test_cooldown_survives_restart(svc):
     t2 = Trigger(cmd=trig.cmd, cwd=tmp, data_dir=tmp, log_path=trig.log_path, cooldown_s=1.5)
     time.sleep(0.8)
     assert t2.start()[0] == 429
+
+
+def test_adp_upload(svc):
+    from pathlib import Path
+    url, trig, tmp = svc
+    text = (Path(__file__).parent / "fixtures" / "dk_predraft_main.csv").read_bytes()
+
+    def post(path, body, hdr):
+        req = urllib.request.Request(url + path, method="POST", headers=hdr, data=body)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    assert post("/api/adp?slate=main", text, {})[0] == 403                 # needs the header
+    assert post("/api/adp?slate=main", text, {"X-DKR": "rebuild"})[0] == 403
+    code, body = post("/api/adp?slate=main", b"not,a,dk,file\n", {"X-DKR": "adp"})
+    assert code == 400 and "DraftKings" in body["error"]
+    assert post("/api/adp?slate=../etc", text, {"X-DKR": "adp"})[0] == 400
+    code, body = post("/api/adp?slate=main", text, {"X-DKR": "adp"})
+    assert code == 200 and body["with_adp"] == 96
+    assert (tmp / "adp" / "main.csv").read_bytes() == text
+    assert not trig.running()                                            # upload does not start a build
