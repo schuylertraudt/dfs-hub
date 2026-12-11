@@ -13,20 +13,11 @@ Raw points would rank every starting QB first and the field would draft two
 QBs on 9 of 10 rosters. (The API has no 1-QB overall ranking; see
 docs/PHASE0_FINDINGS.md.)
 
-Field pods: pod_size drafters, snake order, each with a private board
-ADP + N(0, noise_sd + noise_slope x ADP) picks (real drafters scatter more the
-later a player goes); a drafter takes the best available player that keeps
-his roster legal (position slots, caps, min_teams) and does not starve the pod:
-a pick at a position must leave enough players there for every other drafter's
-still-empty dedicated slots (matters in thin pools like Primetime: 6 QBs, 6 drafters).
-
-Threshold: per sim, the (1 - target_percentile) quantile of the field rosters'
-best-ball scores.
+Simulated drafts (field pods, my autopick drafts) run in autopick.Engine. This module
+also scores rosters: best-ball totals per sim, batched by position pattern.
 """
 
 from __future__ import annotations
-
-from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -94,87 +85,10 @@ def field_adp(pool: pd.DataFrame, sim_mean: np.ndarray, contest: Contest) -> np.
     return adp.reindex(pool.index).to_numpy()
 
 
-@dataclass
-class FieldDraft:
-    rosters: np.ndarray        # (n_pods * pod_size, roster_size) pool column index, -1 = empty
-    slot: np.ndarray           # draft slot (0-based) of each roster
-    pick_no: np.ndarray        # (n_pods, N) overall pick number when drafted, 0 = undrafted
-    short_rosters: int
-
-
 def snake_picks(contest: Contest, slot: int) -> list[int]:
     """Overall pick numbers (1-based) of a draft slot (0-based)."""
     P = contest.pod_size
     return [r * P + (slot if r % 2 == 0 else P - 1 - slot) + 1 for r in range(contest.rounds)]
-
-
-def simulate_pods(pool: pd.DataFrame, adp: np.ndarray, contest: Contest, n_pods: int,
-                  noise_sd: float, rng: np.random.Generator, me: int | None = None,
-                  my_choose=None, noise_slope: float = 0.0) -> FieldDraft:
-    """me / my_choose: optional drafter slot controlled by my_choose(legal_indices,
-    pick_no, next_pick_no_or_None, taken_mask, my_counts, my_roster) -> pool index."""
-    N = len(pool)
-    P, R = contest.pod_size, contest.roster_size
-    pos_idx = pool["position"].map({p: i for i, p in enumerate(contest.positions)}).to_numpy()
-    dedicated = np.array([sum(1 for s in contest.slots if s.eligible == frozenset({p})) for p in contest.positions])
-    teams = pool["team"].to_numpy()
-    rosters = np.full((n_pods * P, R), -1, int)
-    slot = np.tile(np.arange(P), n_pods)
-    pick_no = np.zeros((n_pods, N), int)
-    short = 0
-    my_picks = snake_picks(contest, me) if me is not None else []
-    sd = noise_sd + noise_slope * np.where(np.isfinite(adp), adp, N)
-    for pod in range(n_pods):
-        boards = np.argsort(adp[None, :] + sd[None, :] * rng.standard_normal((P, N)), axis=1)
-        taken = np.zeros(N, bool)
-        supply = np.bincount(pos_idx, minlength=len(contest.positions)).astype(int)
-        counts = [[0] * len(contest.positions) for _ in range(P)]
-        tset = [set() for _ in range(P)]
-        n_have = [0] * P
-        ptr = [0] * P
-        pick = 0
-
-        def legal(d, i):
-            q = pos_idx[i]
-            c = counts[d][:]
-            c[q] += 1
-            if not (contest.counts_feasible(tuple(c)) and
-                    contest.team_rule_ok(n_have[d] + 1, len(tset[d] | {teams[i]}))):
-                return False
-            others_need = sum(max(dedicated[q] - counts[e][q], 0) for e in range(P) if e != d)
-            return supply[q] - 1 >= others_need + max(dedicated[q] - c[q], 0)
-
-        for rnd in range(contest.rounds):
-            order = range(P) if rnd % 2 == 0 else range(P - 1, -1, -1)
-            for d in order:
-                pick += 1
-                chosen = -1
-                if me is not None and d == me:
-                    opts = [i for i in np.nonzero(~taken)[0] if legal(d, i)]
-                    if opts:
-                        nxt = [x for x in my_picks if x > pick]
-                        chosen = my_choose(np.array(opts), pick, nxt[0] if nxt else None, taken, counts[d],
-                                           rosters[pod * P + d, :n_have[d]].copy())
-                else:
-                    b = boards[d]
-                    while ptr[d] < N and taken[b[ptr[d]]]:
-                        ptr[d] += 1
-                    for k in range(ptr[d], N):
-                        i = b[k]
-                        if not taken[i] and legal(d, i):
-                            chosen = i
-                            break
-                if chosen < 0:
-                    short += 1
-                    continue
-                taken[chosen] = True
-                supply[pos_idx[chosen]] -= 1
-                pick_no[pod, chosen] = pick
-                counts[d][pos_idx[chosen]] += 1
-                tset[d].add(teams[chosen])
-                rosters[pod * P + d, n_have[d]] = chosen
-                n_have[d] += 1
-    return FieldDraft(rosters, slot, pick_no, short)
 
 
 # --------------------------------------------------------------------------- #
@@ -265,11 +179,3 @@ def roster_scores(points: np.ndarray, rosters: np.ndarray, positions: np.ndarray
                 tot = best_lineup(x, list(pat), contest).reshape(S, len(sub))
             out[:, np.array(ms[a:a + chunk])] = tot
     return out
-
-
-def leaderboard_threshold(points: np.ndarray, field: FieldDraft, positions: np.ndarray,
-                          contest: Contest) -> tuple[np.ndarray, np.ndarray]:
-    """Returns (threshold per sim, (S, F) field roster scores)."""
-    full = field.rosters[(field.rosters >= 0).sum(1) == contest.roster_size]
-    scores = roster_scores(points, full, positions, contest)
-    return np.quantile(scores, 1.0 - contest.target_percentile, axis=1).astype(np.float32), scores

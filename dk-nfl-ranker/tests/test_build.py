@@ -13,11 +13,10 @@ from ranker.build import run
 from ranker.config import load_priors
 from ranker.contest import load_contest
 from ranker.export import mark_stale, publish_slate, read_bin, to_int16, update_index, write_bin
-from ranker.field import (field_adp, group_best, leaderboard_threshold, replacement_counts, roster_scores,
-                          simulate_pods, snake_picks)
+from ranker.autopick import Engine, boards_for
+from ranker.field import field_adp, group_best, replacement_counts, roster_scores, snake_picks
 from ranker.lineup import best_lineup
 from ranker.normalize import build_player_table
-from ranker.rank import availability_curves, draft_order, pre_rank
 from ranker.sim import prepare, simulate
 from ranker.slate import build_slates, slate_players
 
@@ -28,8 +27,8 @@ BR = load_contest("dk_battle_royale")
 def small_priors():
     p = copy.deepcopy(load_priors())
     p["sim"]["n_sims"] = 600
-    p["field_model"]["n_pods"] = 80
-    p["rank"].update(n_base=20, my_drafts_per_slot=4)
+    p["autopick"].update(threshold_pods=60, drafts_per_slot=3, test_drafts_per_slot=3, max_passes=1,
+                         time_budget_s=20)
     return p
 
 
@@ -48,7 +47,8 @@ def slate_state(fx):
         res = simulate(pool, BR.scoring, pri, seed=3)
         adp = field_adp(pool, res.points.mean(0), BR)
         rng = np.random.default_rng(3)
-        field = simulate_pods(pool, adp, BR, 80, 3.0, rng)
+        eng = Engine(pool, BR)
+        field = np.vstack([eng.run(boards_for(adp, 3.0, 0.0, BR.pod_size, rng), record=False)[0] for _ in range(80)])
         out[sl.id] = (pool, res, adp, field)
     return out
 
@@ -103,18 +103,15 @@ def test_replacement_counts_flex_and_bench():
 def test_field_draft_respects_roster_limits(slate_state, slate):
     pool, _, _, field = slate_state[slate]
     pos, teams = pool["position"].to_numpy(), pool["team"].to_numpy()
-    assert field.short_rosters == 0
-    assert field.rosters.shape == (80 * BR.pod_size, BR.roster_size)
-    for r in field.rosters:
+    assert field.shape == (80 * BR.pod_size, BR.roster_size)
+    for r in field:
         assert (r >= 0).all() and len(set(r)) == BR.roster_size
         assert BR.feasible(Counter(pos[r]), list(teams[r]))
         c = Counter(pos[r])
         assert c["QB"] >= 1 and c["TE"] >= 1 and c["QB"] <= 2 and c["RB"] <= 3 and c["WR"] <= 4
     for pod in range(80):                    # each player at most once per pod
-        members = field.rosters[pod * BR.pod_size:(pod + 1) * BR.pod_size].ravel()
+        members = field[pod * BR.pod_size:(pod + 1) * BR.pod_size].ravel()
         assert len(set(members)) == len(members)
-    pk = field.pick_no
-    assert ((pk > 0).sum(1) == BR.pod_size * BR.rounds).all()
 
 
 def test_snake_picks():
@@ -125,124 +122,10 @@ def test_snake_picks():
 def test_fast_group_scorer_matches_solver(slate_state):
     pool, res, _, field = slate_state["main"]
     pos = pool["position"].to_numpy()
-    rs = field.rosters[:40]
+    rs = field[:40]
     fast = roster_scores(res.points, rs, pos, BR)
     ref = np.stack([best_lineup(res.points[:, r], list(pos[r]), BR) for r in rs], 1)
     assert np.allclose(fast, ref, atol=1e-3)
-
-
-def test_threshold_is_field_quantile(slate_state):
-    pool, res, _, field = slate_state["primetime"]
-    T, scores = leaderboard_threshold(res.points, field, pool["position"].to_numpy(), BR)
-    assert T.shape == (res.points.shape[0],)
-    frac_above = (scores >= T[:, None]).mean(1)
-    assert np.allclose(frac_above.mean(), BR.target_percentile, atol=0.005)
-    assert (T > np.median(scores, axis=1)).all()
-
-
-# ---- ranking -------------------------------------------------------------------
-
-def test_pre_rank_and_draft_order(slate_state):
-    pool, res, adp, field = slate_state["primetime"]
-    pos = pool["position"].to_numpy()
-    T, _ = leaderboard_threshold(res.points, field, pos, BR)
-    rng = np.random.default_rng(1)
-    val = pre_rank(pool, res.points, T, adp, field, BR, 20, 0.2, rng)
-    dead = pool["p_play"].to_numpy() == 0
-    if dead.any():
-        assert val["value_rank"][dead].min() > val["value_rank"][~dead].max()
-    assert sorted(val["value_rank"]) == list(range(1, len(pool) + 1))
-    order = draft_order(pool, val["rank_score"].to_numpy(), adp, field, BR, 4, 3.0, 0.02, rng)
-    assert sorted(order["pre_rank"]) == list(range(1, len(pool) + 1))
-    by_rank = order.sort_values("pre_rank")
-    assert np.isfinite(by_rank["order_key"]).all()
-    assert (np.diff(by_rank["order_key"].to_numpy()) >= 0).all()
-    assert (val["gain_se"] >= 0).all() and (val["gain_se"] > 0).any()
-
-
-def test_scrubs_ordered_by_ceiling(slate_state):
-    """Regression: near-zero-value players used to be ordered by sim noise and leverage, putting
-    0-point backups (Gilliam) over real producers. Players I never draft now fall back to
-    max(field ADP, shrunk value rank), and the shrinkage prior is ceiling over replacement."""
-    pool, res, adp, field = slate_state["primetime"]
-    pos = pool["position"].to_numpy()
-    T, _ = leaderboard_threshold(res.points, field, pos, BR)
-    rng = np.random.default_rng(3)
-    val = pre_rank(pool, res.points, T, adp, field, BR, 20, 0.2, rng)
-    gmax = float(np.abs(val["gain"]).max()) or 1.0
-    ceil = np.percentile(res.points, 90, axis=0)
-    order = draft_order(pool, val["rank_score"].to_numpy(), adp, field, BR, 4, 3.0, 0.05, rng,
-                        points=res.points, T=T, gain_scale=gmax, ceiling=ceil,
-                        value_se=val["rank_score_se"].to_numpy())
-    alive = pool["p_play"].to_numpy() > 0
-    tail = order[(order["my_share"].to_numpy() == 0) & alive]
-    tc = ceil[pool.index.get_indexer(tail.index)]
-    if len(tail) >= 10:
-        from scipy.stats import spearmanr
-        assert spearmanr(tail["tail_score"], tc).statistic > 0.5
-
-
-def test_ownership_weight_blends_fixed_threshold(slate_state):
-    pool, res, adp, field = slate_state["main"]
-    pos = pool["position"].to_numpy()
-    T, scores = leaderboard_threshold(res.points, field, pos, BR)
-    Tf = float(np.quantile(scores, 1 - BR.target_percentile))
-    a = pre_rank(pool, res.points, T, adp, field, BR, 10, 0.2, np.random.default_rng(5))
-    b = pre_rank(pool, res.points, T, adp, field, BR, 10, 0.2, np.random.default_rng(5),
-                 T_fixed=Tf, ownership_weight=1.0)
-    c = pre_rank(pool, res.points, T, adp, field, BR, 10, 0.2, np.random.default_rng(5),
-                 T_fixed=Tf, ownership_weight=0.0)
-    assert np.allclose(a["gain"], b["gain"])                 # weight 1 = the ownership-aware gain
-    assert not np.allclose(a["gain"], c["gain"])
-    assert np.isfinite(c["gain"]).all() and (c["gain_se"] >= 0).all()
-
-
-def test_unwanted_players_never_above_wanted(slate_state):
-    """Regression: field ADP used to pull players I never draft and whose value is negative
-    (Corum, ADP 18) above players I draft with clearly positive value."""
-    pool, res, adp, field = slate_state["main"]
-    pos = pool["position"].to_numpy()
-    T, _ = leaderboard_threshold(res.points, field, pos, BR)
-    rng = np.random.default_rng(4)
-    val = pre_rank(pool, res.points, T, adp, field, BR, 20, 0.2, rng)
-    gmax = float(np.abs(val["gain"]).max()) or 1.0
-    order = draft_order(pool, val["rank_score"].to_numpy(), adp, field, BR, 4, 3.0, 0.05, rng,
-                        points=res.points, T=T, gain_scale=gmax,
-                        ceiling=np.percentile(res.points, 90, axis=0),
-                        value_se=val["rank_score_se"].to_numpy(), share_full=0.5)
-    share, ts = order["my_share"].to_numpy(), order["tail_score"].to_numpy()
-    unwanted = (share == 0) & (ts < 0) & (ts > -1e8)
-    wanted = (share >= 0.5) & (ts > 0)
-    if unwanted.any() and wanted.any():
-        assert order["pre_rank"].to_numpy()[unwanted].min() > np.median(order["pre_rank"].to_numpy()[wanted])
-
-
-@pytest.mark.parametrize("slate", ["main", "primetime"])
-def test_draft_order_builds_sane_rosters(slate_state, slate):
-    """Regression: the simulated drafter used to take 3 TEs (scarcity without roster needs),
-    then 2 QBs (flat bench discount). A best-ball BR roster wants one QB and one or two TEs."""
-    pool, res, adp, field = slate_state[slate]
-    pos = pool["position"].to_numpy()
-    T, _ = leaderboard_threshold(res.points, field, pos, BR)
-    rng = np.random.default_rng(2)
-    val = pre_rank(pool, res.points, T, adp, field, BR, 20, 0.2, rng)
-    gmax = float(np.abs(val["gain"]).max()) or 1.0
-    order = draft_order(pool, val["rank_score"].to_numpy(), adp, field, BR, 6, 3.0, 0.05, rng,
-                        points=res.points, T=T, gain_scale=gmax)
-    per_roster = order.groupby(pos)["my_share"].sum()
-    assert per_roster.sum() == pytest.approx(BR.roster_size, abs=0.05)
-    assert per_roster["QB"] <= 1.3
-    assert per_roster["TE"] <= 2.0 + 1e-9                 # was ~3: TE, FLEX and bench
-    assert per_roster["RB"] >= 1.0 and per_roster["WR"] >= 2.0
-
-
-def test_availability_curves(slate_state):
-    _, _, adp, field = slate_state["main"]
-    a = availability_curves(field, 42)
-    assert np.allclose(a[:, 0], 1.0)
-    assert (np.diff(a, axis=1) <= 1e-12).all()             # survival only falls
-    first = int(np.argmin(adp))
-    assert a[first, 12] < 0.05                               # ADP 1 is gone by pick 12
 
 
 # ---- export / publish -------------------------------------------------------------
@@ -310,7 +193,12 @@ def test_end_to_end_build(fx, tmp_path):
         assert read_bin(d / "thresholds.bin", (S,)).mean() == pytest.approx(meta["threshold"]["mean"], abs=0.06)
         assert any("not verified" in w for w in meta["warnings"])
         assert {"id", "name", "team", "opp", "position", "injury_status", "p_play", "mean", "p50", "p90", "p99",
-                "ecr_rank", "field_adp", "pre_rank", "ecr_tier"} <= set(players[0])
+                "ecr_rank", "field_adp", "pre_rank", "ecr_tier", "my_share", "field_drafted"} <= set(players[0])
+        sc = meta["scorecard"]
+        assert sc["published"] in sc["held_out"]
+        best_base = max(v["p_top1"] for k, v in sc["held_out"].items() if k != "optimized")
+        assert sc["held_out"][sc["published"]]["p_top1"] >= best_base - 1e-9
+        assert meta["field_model"]["adp_noise_sd"] > 0
     # after primetime locks, a rebuild leaves it alone
     later = datetime(2026, 12, 11, 2, tzinfo=timezone.utc)
     built2 = run(from_snapshot=snap, out_root=out, now=later, priors=small_priors())

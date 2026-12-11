@@ -1,8 +1,9 @@
 """Correlated weekly DK point simulation (Gaussian copula).
 
 Per player:
-  mean  m    = DK linear rescoring of the projected stat line (pre-bonus), blended
-               toward the mean the player's ECR rank implies (projection.ecr_blend)
+  mean  m    = DK linear rescoring of the projected stat line (FantasyPros blended with
+               betting-market props, see market.py; pre-bonus), blended toward the mean the
+               player's ECR rank implies (projection.ecr_blend; ecr_blend_no_market without props)
   CV         = position prior x scale, scale = ecr_std / median ecr_std of the
                position's ECR-ranked players within +/-window ranks
                (denominator floored at std_floor, scale clamped). Imputed-rank
@@ -85,7 +86,7 @@ def ecr_implied_mean(full: pd.DataFrame) -> pd.Series:
     return out
 
 
-def blend_with_ecr(full: pd.DataFrame, weight: float) -> pd.DataFrame:
+def blend_with_ecr(full: pd.DataFrame, weight) -> pd.DataFrame:
     """Pull each projection toward the mean its ECR rank implies. Points come from FP projections
     and the field drafts by ECR; where they disagree, the gap would otherwise read as pure
     leverage (the field ignoring a strong player) even though it is mostly the experts knowing
@@ -95,11 +96,12 @@ def blend_with_ecr(full: pd.DataFrame, weight: float) -> pd.DataFrame:
     full["proj_mean"] = full["dk_mean"]
     implied = ecr_implied_mean(full)
     full["ecr_mean"] = implied
-    if weight <= 0:
+    w = np.broadcast_to(np.asarray(weight, float), (len(full),))
+    if not (w > 0).any():
         return full
     m = full["dk_mean"].to_numpy(float)
     imp = implied.to_numpy(float)
-    new = np.where(np.isfinite(imp) & (m > 0), (1 - weight) * m + weight * np.maximum(imp, 0.0), m)
+    new = np.where(np.isfinite(imp) & (m > 0), (1 - w) * m + w * np.maximum(imp, 0.0), m)
     ratio = np.where(m > 0, new / np.where(m > 0, m, 1.0), 1.0)
     full["dk_mean"] = new
     for k in BONUS_YARDS:
@@ -128,7 +130,12 @@ def marginal_quantile(u: np.ndarray, mean: np.ndarray, cv: np.ndarray, p_play: n
 def prepare(full: pd.DataFrame, pool_index, scoring: dict, priors: dict) -> pd.DataFrame:
     """Score the week, compute CVs on the full table, return the pool rows."""
     full = score_table(full, scoring, priors)
-    full = blend_with_ecr(full, float(priors.get("projection", {}).get("ecr_blend", 0.0)))
+    pj = priors.get("projection", {})
+    w = float(pj.get("ecr_blend", 0.0))
+    if "market_stats" in full:
+        # players with betting-market lines lean less on ECR
+        w = np.where(full["market_stats"].to_numpy() > 0, w, float(pj.get("ecr_blend_no_market", w)))
+    full = blend_with_ecr(full, w)
     full["cv_scale"] = cv_scale(full, priors)
     full["cv"] = full["position"].map({k: float(v) for k, v in priors["cv"].items()}) * full["cv_scale"]
     pool = full.loc[pool_index].copy()

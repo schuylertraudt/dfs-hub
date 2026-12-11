@@ -103,7 +103,8 @@ sudo deploy/setup.sh --user draft
 
 It prompts for:
 1. `FP_API_KEY`: your FantasyPros key. It is typed hidden and stored in `/opt/dk-nfl-ranker/.env` (mode 600, owner `dkr`).
-2. The site password for user `draft`, entered twice.
+2. `BP_API_KEY`: your BettingPros key (optional; Enter skips it and builds use FantasyPros only). Same file.
+3. The site password for user `draft`, entered twice.
 
 It then:
 - installs nginx, the Python venv, cron and logrotate;
@@ -116,7 +117,7 @@ Prompts not working: put both secrets in place yourself, then run the same setup
 ```bash
 sudo apt install -y nginx apache2-utils
 sudo mkdir -p /opt/dk-nfl-ranker
-sudo nano /opt/dk-nfl-ranker/.env              # one line: FP_API_KEY=your_key_here
+sudo nano /opt/dk-nfl-ranker/.env              # FP_API_KEY=your_key_here, and optionally BP_API_KEY=your_bettingpros_key
 sudo chmod 600 /opt/dk-nfl-ranker/.env
 # leading space keeps the password out of shell history (Ubuntu default HISTCONTROL=ignoreboth)
  sudo htpasswd -B -c -b /etc/nginx/dk-nfl-ranker.htpasswd draft 'your-site-password'

@@ -18,7 +18,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import ROOT, load_priors
+from .bp_client import BPClient, BPError, fetch_bp
 from .fp_client import FPClient, FPError
+from .market import apply_market, game_lines
 from .normalize import IngestError, build_player_table
 
 ECR_POSITIONS = ["QB", "RB", "WR", "TE", "K", "DST"]
@@ -93,10 +95,26 @@ def ingest(season: int | None = None, week: int | None = None, from_snapshot: Pa
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         snap = ROOT / "data" / "raw" / f"{season}-w{week:02d}" / ts
         fetch_snapshot(client, season, week, snap, {"week_resolution": info})
+        # betting markets are optional: without them the build runs on FantasyPros alone
+        try:
+            bp = fetch_bp(BPClient.from_env(), season, week, snap)
+        except BPError as e:
+            bp = {"error": str(e)}
+        m = json.loads((snap / "manifest.json").read_text())
+        m["bettingpros"] = bp
+        (snap / "manifest.json").write_text(json.dumps(m, indent=1))
     else:
         snap = Path(from_snapshot)
     bodies, manifest = load_snapshot(snap)
     table, meta = build_player_table(bodies, manifest["season"], manifest["week"], priors)
+    table, mk = apply_market(table, bodies.get("bp_offers"), priors.get("market", {}))
+    bp_err = (manifest.get("bettingpros") or {}).get("error")
+    if bp_err:
+        mk["reason"] = f"BettingPros fetch failed: {bp_err}"
+    if not mk["used"]:
+        meta["warnings"].append(f"betting markets not used ({mk['reason']}); projections are FantasyPros + ECR only")
+    mk["games"] = game_lines(bodies.get("bp_offers"), bodies.get("bp_events"))
+    meta["market"] = mk
     meta["snapshot"] = str(snap)
     meta["fetched_utc"] = manifest.get("fetched_utc")
     table.to_csv(snap / "normalized_players.csv")
@@ -107,6 +125,8 @@ def ingest(season: int | None = None, week: int | None = None, from_snapshot: Pa
 def summary(table, meta) -> str:
     lines = [f"season={meta['season']} week={meta['week']} players={len(table)}"]
     lines.append("by position: " + ", ".join(f"{k}={v}" for k, v in table["position"].value_counts().items()))
+    mk = meta.get("market", {})
+    lines.append(f"betting markets: {'used, ' + str(mk.get('players_covered')) + ' players' if mk.get('used') else 'not used'}")
     lines.append(f"imputed ECR: {int(table['ecr_imputed'].sum())}  "
                  f"injured (p_play<0.98): {int((table['p_play'] < 0.98).sum())}  p_play=0: {int((table['p_play'] == 0).sum())}")
     for k, v in meta["counts"].items():

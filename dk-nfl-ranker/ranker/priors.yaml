@@ -86,39 +86,40 @@ correlation:
     QB-WR1: 0.20
 
 # --- Projection ----------------------------------------------------------------
-# Points come from FP projections; the field model drafts by FP ECR. Where the two disagree
-# (Higgins projected WR9, ranked WR44), the gap would read as free leverage. Each projection is
-# pulled this far toward the mean its ECR rank implies (the position's k-th best projection for
-# the player ranked k-th). 0 = projections only, 1 = ECR only.
+# Stat line = FantasyPros blended with BettingPros player props (market.weight). The DK mean is
+# then pulled toward the mean the player's ECR rank implies (the position's k-th best projection
+# for the player ranked k-th): ecr_blend for players with props, ecr_blend_no_market without.
+# 0 = projections only, 1 = ECR only.
 projection:
-  ecr_blend: 0.5
+  ecr_blend: 0.25
+  ecr_blend_no_market: 0.4
+market:
+  weight: 0.6            # share of each covered stat taken from the market (rest FantasyPros)
+  td_vig: 0.15           # anytime-TD odds without a fair probability: implied probability x (1 - this)
+  scale_clamp: [0.75, 1.4]   # per-stat scale of market numbers to FP's level (lines ~ medians, FP ~ means)
 
 # --- Simulation / field (Phases 3-4) -----------------------------------------
 sim:
   n_sims: 5000
   seed: 20261208
-field:
-  # each field drafter's board = ADP + N(0, sd), sd = adp_noise_sd + adp_noise_slope x ADP.
-  # Real drafters scatter more the later a player goes; with a flat sd every player past the
-  # pod's last pick had zero field ownership and full leverage. Assumed, not fitted: no DK ADP
-  # data is available from FantasyPros.
-  adp_noise_sd: 2.0
-  adp_noise_slope: 0.25
-
 # --- DST points allowed -------------------------------------------------------
 # Points allowed ~ Normal(def_pa projection, sd), clipped at 0, for the
 # expected bracket score and for simulation.
 dst:
   points_allowed_sd: 9.5
 
-# --- Field model / ranking (Phase 4) -------------------------------------------
-field_model:
-  n_pods: 600            # simulated field pods (pod_size rosters each) for threshold + availability
-rank:
+# --- Pre-rank: autopick list optimizer (autopick.py) -----------------------------
+autopick:
   hit_softness: 5.0      # points: P(top 1%) counts Phi((score - T) / h) per sim, not 0/1 (near-misses count partly; far less noise)
-  ownership_weight: 0.5  # value = this x gain vs the per-sim top-1% cutoff the field sets (ownership/leverage) + rest x gain vs one fixed cutoff (ownership-blind); field ownership is modelled from ECR, not observed
-  n_base: 60             # field rosters used as swap bases; each player is swapped in for every same-position member and averaged
-  leverage_weight: 0.2   # score = g + w x leverage x clip(g / 0.10, 0, 1), g = gain / max|gain|; no leverage for players who don't add value
-  my_drafts_per_slot: 40 # simulated drafts per slot for the pre_rank draft order
-  share_full: 0.5        # pre_rank key blends from that anchor position to my median pick as my share of drafts rises to this
-  min_share: 0.05        # players I draft at least this often anchor the autopick order: the rest go after every one of them with higher value
+  threshold_pods: 600    # simulated pods per field model for its top-1% cutoff
+  drafts_per_slot: 60    # training drafts per field model per draft slot
+  test_drafts_per_slot: 40   # held-out drafts (and held-out half of the sims) for the final check
+  min_z: 2.0             # a list move is kept only if its paired gain is at least this many standard errors
+  max_passes: 6
+  time_budget_s: 240     # per slate
+  # No Battle Royale ADP exists. The list is optimized against all of these fields at once
+  # (equal weight). Each field drafter's board = order + N(0, sd + slope x rank).
+  fields:
+    - {name: ecr, order: ecr, sd: 2.0, slope: 0.25}
+    - {name: projection, order: projection, sd: 2.0, slope: 0.25}
+    - {name: ecr_tight, order: ecr, sd: 1.0, slope: 0.10}

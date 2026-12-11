@@ -13,6 +13,7 @@ every published slate of the week gets a freshness warning.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from datetime import datetime, timezone
@@ -24,62 +25,78 @@ import pandas as pd
 from .config import ROOT, load_priors
 from .contest import contest_warnings, load_contest
 from .export import mark_stale, publish_slate, slate_dir_name, update_index
-from .field import ADP_METHOD, field_adp, leaderboard_threshold, simulate_pods
+from .autopick import build_list, value_order
+from .field import ADP_METHOD, field_adp
 from .fp_client import FPError
 from .ingest import ingest
 from .normalize import IngestError
-from .rank import draft_order, pre_rank
 from .sim import prepare, simulate, slate_seed
 from .slate import build_slates, slate_players
 
 PLAYER_FIELDS = ["name", "short_name", "team", "opp", "home", "kickoff_ts", "position", "role",
                  "injury_status", "injury_type", "practice", "p_play", "mean", "p50", "p90", "p99",
-                 "ecr_rank", "ecr_tier", "field_adp", "value_rank", "pre_rank", "gain", "leverage",
-                 "ceiling_rank", "my_share", "my_median_pick", "field_drafted", "ecr_imputed", "cv"]
+                 "ecr_rank", "ecr_tier", "field_adp", "proj_rank", "pre_rank", "my_share", "my_median_pick",
+                 "field_drafted", "market_stats", "ecr_imputed", "cv"]
 
 
-def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dict, seed: int) -> tuple:
+def previous_list(out_root: Path | None, name: str, pool: pd.DataFrame) -> list | None:
+    """Last published pre-rank of this slate, as pool row indices (a starting point for the search)."""
+    if out_root is None:
+        return None
+    f = Path(out_root) / name / "players.json"
+    if not f.exists():
+        return None
+    try:
+        recs = json.loads(f.read_text())
+    except ValueError:
+        return None
+    loc = {int(i): k for k, i in enumerate(pool.index)}
+    return [loc[int(r["id"])] for r in sorted(recs, key=lambda r: r.get("pre_rank") or 1e9) if int(r["id"]) in loc]
+
+
+def deviations(df: pd.DataFrame, n: int = 12) -> list[dict]:
+    """Players the list moves furthest from field ADP, among those it actually drafts."""
+    d = df[df["my_share"] >= 0.05].assign(delta=lambda x: x["field_adp"] - x["pre_rank"])
+    d = d.reindex(d["delta"].abs().sort_values(ascending=False).index).head(n)
+    return [{"name": r["name"], "position": r["position"], "team": r["team"], "pre_rank": int(r["pre_rank"]),
+             "field_adp": int(r["field_adp"]), "my_share": float(r["my_share"]),
+             "my_median_pick": None if pd.isna(r["my_median_pick"]) else float(r["my_median_pick"])}
+            for _, r in d.iterrows()]
+
+
+def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dict, seed: int,
+                prev_list_fn=None, log=None) -> tuple:
     t0 = time.time()
     pool_idx = slate_players(full[full["position"].isin(contest.positions)], slate).index
     pool = prepare(full, pool_idx, contest.scoring, priors)
     res = simulate(pool, contest.scoring, priors, seed=seed)
     P = res.points
-    rng = np.random.default_rng(seed + 1)
-    fm, rk = priors["field_model"], priors["rank"]
-    from . import rank as _rank
-    _rank.HIT_SOFTNESS = float(priors["rank"].get("hit_softness", 0.0))
-    noise = float(priors["field"]["adp_noise_sd"])
-    slope = float(priors["field"].get("adp_noise_slope", 0.0))
+    cfg = priors["autopick"]
     adp = field_adp(pool, P.mean(0), contest)
-    field = simulate_pods(pool, adp, contest, int(fm["n_pods"]), noise, rng, noise_slope=slope)
-    pos = pool["position"].to_numpy()
-    T, field_scores = leaderboard_threshold(P, field, pos, contest)
-    T_fixed = float(np.quantile(field_scores, 1.0 - contest.target_percentile))
-    val = pre_rank(pool, P, T, adp, field, contest, int(rk["n_base"]), float(rk["leverage_weight"]), rng,
-                   T_fixed=T_fixed, ownership_weight=float(rk.get("ownership_weight", 1.0)))
-    gmax = float(np.abs(val["gain"]).max()) or 1.0
-    order = draft_order(pool, val["rank_score"].to_numpy(), adp, field, contest, int(rk["my_drafts_per_slot"]),
-                        noise, float(rk["min_share"]), rng, points=P, T=T, gain_scale=gmax,
-                        ceiling=np.percentile(P, 90, axis=0), share_full=float(rk.get("share_full", 0.25)),
-                        value_se=val["rank_score_se"].to_numpy(), noise_slope=slope)
+    prev = prev_list_fn(pool) if prev_list_fn else None
+    ap = build_list(pool, P, contest, adp, cfg, seed + 1, prev_list=prev, log=log)
+    T = ap.T
 
     df = pool.copy()
     df["mean"] = P.mean(0)
     for q in (50, 90, 99):
         df[f"p{q}"] = np.percentile(P, q, axis=0)
     df["field_adp"] = adp
-    df["field_drafted"] = (field.pick_no > 0).mean(0).round(4)   # share of simulated pods that draft him
+    df["proj_rank"] = value_order(P.mean(0), pool, contest).astype(int)
     df["kickoff_ts"] = df["kickoff_ts"].astype("Int64")
-    df = df.join(val[["gain", "leverage", "ceiling_rank", "value_rank"]]).join(
-        order[["pre_rank", "my_share", "my_median_pick"]])
+    df = df.join(ap.table)
     df = df.sort_values("pre_rank")
     cols = list(df.index)
     pts = P[:, [pool.index.get_loc(i) for i in cols]]
     players = df[[c for c in PLAYER_FIELDS if c in df.columns]]
 
     warnings = list(norm_meta.get("warnings", [])) + contest_warnings(contest)
-    if field.short_rosters:
-        warnings.append(f"field model: {field.short_rosters} picks could not be filled legally (thin pool)")
+    card = ap.scorecard
+    if card["published"] != "optimized":
+        warnings.append(f"optimized list did not beat the {card['published']} baseline on held-out drafts; "
+                        f"published the {card['published']} order")
+    card["deviations"] = deviations(df)
+    f0 = cfg["fields"][0]
     meta = {
         "built_utc": datetime.now(timezone.utc).isoformat(),
         "build_seconds": round(time.time() - t0, 1),
@@ -94,13 +111,18 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
         "slate": {"id": slate.id, "label": slate.label, "teams": sorted(slate.teams),
                   "lock_ts": slate.lock_ts, "last_kickoff_ts": slate.last_kickoff_ts},
         "adp_method": ADP_METHOD,
-        "field_model": {"adp_noise_sd": noise, "adp_noise_slope": slope, "n_pods": int(fm["n_pods"]),
-                        "rosters_scored": int(field_scores.shape[1])},
+        # the live page's availability model uses the first field model's board noise
+        "field_model": {"adp_noise_sd": float(f0["sd"]), "adp_noise_slope": float(f0["slope"]),
+                        "models": card["fields"]},
         "threshold": {"mean": float(T.mean()), "p10": float(np.percentile(T, 10)),
                       "p50": float(np.percentile(T, 50)), "p90": float(np.percentile(T, 90)),
-                      "field_roster_mean": float(field_scores.mean())},
-        "rank": {"value": "gain / max|gain| + leverage_weight x (field ADP - ceiling rank) / N",
-                 "pre_rank": "simulated drafts from every slot, full-horizon lookahead over my remaining picks", **rk},
+                      "method": "per sim: top-1% cutoff of each field model's simulated rosters, averaged"},
+        "rank": {"pre_rank": "autopick list optimized for P(top 1%) over simulated drafts against an "
+                             "ensemble of field models; checked on held-out drafts and sims",
+                 **{k: v for k, v in cfg.items() if k != "fields"}},
+        "scorecard": card,
+        "market": {k: v for k, v in norm_meta.get("market", {}).items() if k != "games"},
+        "games": norm_meta.get("market", {}).get("games", []),
         "sim": {**res.meta, "seed": seed, "correlation_target_space": priors["correlation"].get("target_space")},
         "freshness": {**norm_meta.get("freshness", {}), "fetched_utc": norm_meta.get("fetched_utc"),
                       "snapshot": norm_meta.get("snapshot")},
@@ -126,7 +148,9 @@ def run(season=None, week=None, from_snapshot=None, contest_name="dk_battle_roya
             print(f"skip {name}: locked at {datetime.fromtimestamp(sl.lock_ts, timezone.utc).isoformat()}")
             continue
         seed = slate_seed(priors["sim"]["seed"], norm_meta["season"], norm_meta["week"], contest.name, sl.id)
-        players, pts, T, meta = build_slate(full, norm_meta, contest, sl, priors, seed)
+        players, pts, T, meta = build_slate(full, norm_meta, contest, sl, priors, seed,
+                                            prev_list_fn=lambda pool, n=name: previous_list(out_root, n, pool),
+                                            log=lambda m, n=name: print(f"[{n}] {m}", flush=True))
         path = publish_slate(out_root, name, players, pts, T, meta)
         update_index(out_root, {
             "dir": name, "label": f"{contest.label} - {sl.label}", "contest": contest.name, "slate": sl.id,
@@ -134,7 +158,11 @@ def run(season=None, week=None, from_snapshot=None, contest_name="dk_battle_roya
             "built_utc": meta["built_utc"], "verified": contest.verified, "n_players": int(pts.shape[1]),
             "n_sims": int(pts.shape[0]), "warnings": len(meta["warnings"]), "stale": False})
         built.append(str(path))
-        print(f"built {name}: {pts.shape[1]} players x {pts.shape[0]} sims in {meta['build_seconds']} s")
+        sc = meta["scorecard"]
+        ho = sc["held_out"]
+        print(f"built {name}: {pts.shape[1]} players x {pts.shape[0]} sims in {meta['build_seconds']} s; "
+              f"published {sc['published']} list, held-out P(top 1%) "
+              + ", ".join(f"{k} {v['p_top1']:.2f}%" for k, v in ho.items()))
     return built
 
 

@@ -53,6 +53,7 @@ class FPClient:
     # Retry-After / limit headers). ~10-request burst, ~1 req/s sustained.
     min_interval_s: float = 1.1
     session: requests.Session = field(default_factory=requests.Session)
+    base_url: str = BASE_URL
     _last: float = 0.0
 
     @classmethod
@@ -65,7 +66,7 @@ class FPClient:
 
     def get(self, path: str, params: dict | None = None, tag: str | None = None) -> FPResponse:
         params = {k: v for k, v in (params or {}).items() if v is not None}
-        url = f"{BASE_URL}/{path.lstrip('/')}"
+        url = f"{self.base_url}/{path.lstrip('/')}"
         headers = {"x-api-key": self.api_key or "", "Accept": "application/json"}
         last_err = None
         for attempt in range(self.max_retries + 1):

@@ -5,7 +5,7 @@
 #                        [--app-dir /opt/dk-nfl-ranker] [--no-build]
 #
 # Installs nginx, Python venv, cron, logrotate; copies the code to --app-dir; creates the
-# system user "dkr" that runs builds; asks for FP_API_KEY (stored in APP/.env, mode 600,
+# system user "dkr" that runs builds; asks for FP_API_KEY and optional BP_API_KEY (stored in APP/.env, mode 600,
 # never under a served path) and the basic-auth password; installs the nginx site, the
 # rebuild-button service (systemd), the crontab and logrotate; runs a first build.
 set -euo pipefail
@@ -70,6 +70,15 @@ if [[ ! -s "$APP/.env" ]] || ! grep -q '^FP_API_KEY=.\+' "$APP/.env"; then
   [[ -n "$KEY" ]] || { echo "empty key" >&2; exit 1; }
   umask 077
   printf 'FP_API_KEY=%s\n' "$KEY" > "$APP/.env"
+  unset KEY
+fi
+if ! grep -q '^BP_API_KEY=.\+' "$APP/.env"; then
+  echo "== BettingPros key (optional: player props for projections; Enter to skip)"
+  read -rsp "BP_API_KEY (typing is hidden): " KEY </dev/tty || KEY=""; echo
+  if [[ -n "$KEY" ]]; then
+    sed -i '/^BP_API_KEY=/d' "$APP/.env"
+    printf 'BP_API_KEY=%s\n' "$KEY" >> "$APP/.env"
+  fi
   unset KEY
 fi
 chown "$RUN_USER:$RUN_USER" "$APP/.env"

@@ -37,26 +37,45 @@ Approved Phase 0 decisions, as implemented (values in `ranker/priors.yaml`):
   built per game block. Yardage bonuses apply to simulated yardage (projected yards x outcome / mean).
   Seeded per season/week/contest/slate.
 
-## Projection blend
-Points come from FP projections; the field model drafts by FP ECR. Where they disagree, the gap would read as free leverage (the field ignoring a strong player) when it is usually the experts reacting to something the projection hasn't absorbed. Each projection is pulled `projection.ecr_blend` (0.5) of the way toward the mean its positional ECR rank implies: the position's k-th best projection this week, for the player ranked k-th. Projected yardage is scaled by the same ratio so bonuses stay consistent.
+## Projections: FantasyPros + betting markets + ECR
+- `ranker/bp_client.py`: BettingPros API v3 (`BP_API_KEY` in `.env`, sent as `x-api-key`, never to the frontend). Each live ingest pulls the week's events and every offer for passing yards/TDs/INTs/completions/attempts, rushing yards/attempts, receiving yards, receptions, anytime TD, plus game total/spread/moneyline (~80 calls, ~90 s). Offers carry FantasyPros player ids. Saved to the snapshot as `bp_events.json` / `bp_offers.json`. A failed or missing key only adds a warning: the build runs on FantasyPros alone.
+- `ranker/market.py`: de-vigged over/under probability -> market mean per stat (Poisson for TDs, INTs, receptions; line + z x cv x line for yardage and attempts; anytime TD -> expected TDs = -ln(1 - p), split rush/rec by FP's split). Each stat is scaled to FP's level (median FP / market ratio) so the market moves players relative to each other. Blended stat = 0.4 FP + 0.6 market (`market.weight`). Uncovered players keep FP.
+- The DK mean is then pulled toward the mean the player's positional ECR rank implies (the k-th best projection for the player ranked k-th): `projection.ecr_blend` 0.25 with props, `ecr_blend_no_market` 0.4 without. Projected yardage is scaled with it so bonuses stay consistent.
 
-## Phase 4: ranking and export
+## Phase 4: pre-rank (autopick list) and export
 `python -m ranker.build [--from-snapshot DIR] [--slate main]` builds and publishes every slate of the contest to `out/`.
-- `ranker/field.py`: field ADP (positional ECR order, merged across positions by simulated mean over replacement; replacement = first player a full pod leaves undrafted, counting FLEX and bench, which go to RB/WR/TE).
-  Simulated pods with legal rosters and a scarcity guard. Each drafter's board is ADP + noise whose spread grows with the pick (`field.adp_noise_sd + adp_noise_slope x ADP`): real drafters scatter more late, and a flat spread gave every player past the pod's last pick zero field ownership and full leverage. The slope is an assumption (no DK draft data from FantasyPros); `players.json` carries `field_drafted`, the share of simulated pods that draft each player. Per-sim top-1% leaderboard threshold; P(top 1%) counts each sim as Phi((score - T) / `rank.hit_softness`) rather than 0/1, so near-misses carry information.
-- `ranker/rank.py`:
-  - `value_rank`: the spec's score. Win-probability gain from swapping the player into 60 field rosters, blended `rank.ownership_weight` (0.5) against the per-sim top-1% cutoff the field sets (ownership/leverage) and the rest against one fixed cutoff (ownership-blind). The field's ownership is modelled from FantasyPros ECR, not observed: no DraftKings Battle Royale draft data is available, so it isn't trusted fully. Gain is averaged over every same-position member he could replace, plus leverage. Leverage applies only to players who add value, ramping in up to 10% of the top gain. A standard error is estimated from the spread across rosters and split-half sims.
-  - `pre_rank`: the list to enter in DK, from 240 simulated drafts (40 from each slot).
-    - **How my simulated drafter picks:** full-horizon lookahead. For each top candidate it rolls my remaining picks forward, counting the expected best value at each later pick given that opponents draft at their ADP rates. A player the field leaves undrafted is taken late, because he is still there in every rollout; early picks go to players who won't last.
-    - **Roster awareness:** a player who could only sit on the bench is valued by the exact change in my roster's P(top 1%) once all starting slots are filled; before that, by a per-position bench weight measured on full field rosters (a backup QB covers one slot, a backup WR three). The rollout only takes positions that still let the remaining picks fill every starting slot.
-    - **Value noise:** each simulated pick perturbs the candidates' values by their standard error, so statistically tied players split drafts instead of one taking all of them.
-    - **List order:** one continuous key per player, blending two positions by my share of drafts (full weight at 50%):
-      - my median pick, for players I draft;
-      - otherwise right after the latest-taken of the players I draft (in at least 5% of drafts) whose value is higher. The list is an autopick order: a player never sits above a better player I'd simply take later because he lasts. Past every drafted player, players follow value order. The value is shrunk toward a ceiling prior (90th percentile over positional replacement) in proportion to its noise, so near-zero players are ordered by upside rather than sim noise.
-  - `python -m scripts.stability SNAPSHOT --slate main --seeds 5 --top 40`: rebuilds one slate under several seeds and reports the rank-correlation of the top N and the players who move most.
+
+The pre-rank is the list you enter in DK, and DK autopicks from it. It is optimized as exactly that.
+**Assumption:** DK autopick takes the highest-listed player who keeps the roster legal.
+
+- `ranker/autopick.py`
+  - **Draft engine.** Snake draft with fixed field boards. Field drafters take the first legal player on their board: slots, caps, the 2-team rule, and no starving the pod of a position. My drafter takes the highest-listed legal player.
+  - **Field ensemble.** No Battle Royale ADP exists, so the list is scored against several field models at once (`autopick.fields`, equal weight):
+    - the ECR-based field ADP with loose board noise (sd 2 + 0.25 x rank);
+    - the projection-value order with the same noise;
+    - the ECR ADP with tight noise (1 + 0.1 x rank).
+
+    Each model gets its own per-sim top-1% cutoff from 600 simulated pods.
+  - **Objective.** The mean over models, draft slots and pre-drawn drafts of the roster's P(top 1%). Each sim counts Phi((score - T) / 5), so near-misses carry information.
+  - **Search.**
+    - Starting point: the best of three baselines (ECR order, projection-value order, last published list).
+    - Moves: single-player insertion moves of 1 to 21 spots.
+    - Speed: all drafts are pre-drawn (common random numbers). The engine records what was available at each of my picks, so a move re-runs only the drafts whose choices it changes.
+    - Acceptance: a move is kept when its paired gain clears 2 standard errors.
+    - Settle step: players are then moved toward field-ADP order wherever that changes no simulated draft. The order among players the list never chooses between is arbitrary, so they are shown in the order people expect.
+  - **Held-out check.** The final list and the baselines are scored on fresh drafts and the other half of the sims. If the optimized list does not beat the best baseline there, the baseline is published, with a warning.
+  - **Scorecard (`meta.json` -> `scorecard`).** For each candidate list:
+    - held-out P(top 1%), overall and per field model;
+    - mean roster points;
+    - roster composition (QB/RB/WR/TE counts).
+
+    Also the biggest list-vs-ADP deviations among players the list drafts. `players.json` carries `my_share` and `my_median_pick` (how often and where the list drafts each player on autopick), `field_drafted`, `proj_rank` and `market_stats`.
+- `ranker/field.py`: field ADP (positional ECR order, merged across positions by simulated mean over replacement; replacement = first player a full pod leaves undrafted, counting FLEX and bench), batched best-ball roster scoring.
+- `python -m scripts.stability SNAPSHOT --slate main --seeds 3 --top 40`: rebuilds one slate under several seeds and reports rank correlation of the top N and the players who move most.
 - `ranker/export.py`: `meta.json`, `players.json` (pre_rank order = sims column order), `sims.bin` / `thresholds.bin`
-  (int16 LE, x10, row-major), `out/index.json`. Writes are atomic. Rank changes come from the previous build.
+  (int16 LE, x10, row-major; thresholds = mean of the field models' per-sim cutoffs), `out/index.json`. Writes are atomic. Rank changes come from the previous build.
 - Locked slates (first kickoff passed) are not rebuilt. On API failure, published slates are marked stale.
+- Build time: about 2.5 min per main slate, plus ~90 s for the BettingPros pull.
 
 ## Phase 5: frontend
 
@@ -86,7 +105,7 @@ Rebuild button: `ranker/trigger.py` (systemd unit `deploy/dk-nfl-ranker-trigger.
 What it does:
 - Installs nginx, python3-venv, cron, logrotate and tzdata (plus certbot with `--tls`).
 - Creates the system user `dkr`, rsyncs the code to `/opt/dk-nfl-ranker` and installs the venv.
-- Prompts for `FP_API_KEY` and writes it to `APP/.env` (mode 600, owner `dkr`). That file is outside the served directories.
+- Prompts for `FP_API_KEY` (and optional `BP_API_KEY`) and writes them to `APP/.env` (mode 600, owner `dkr`). That file is outside the served directories.
 - Prompts for the basic-auth password (bcrypt, saved to `/etc/nginx/dk-nfl-ranker.htpasswd`).
 - Installs the nginx site from `deploy/nginx.conf`, the crontab and the logrotate config.
 - Runs a first build.

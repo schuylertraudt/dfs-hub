@@ -308,7 +308,7 @@ function renderPre() {
     const li = el('li', 'row' + (p.p_play <= 0 ? ' dead' : ''));
     li.innerHTML = `<div class="rk">${p.pre_rank}</div>
       <div><div class="nm">${posTag(p)}${esc(p.name)}${injTag(p)}</div>
-      <div class="sub">${game(p)} &middot; ${esc(p.position)}${p.ecr_rank} T${p.ecr_tier} &middot; ADP ${p.field_adp}</div></div>
+      <div class="sub">${game(p)} &middot; ${esc(p.position)}${p.ecr_rank} T${p.ecr_tier} &middot; ADP ${p.field_adp}${p.my_share >= 0.02 ? ` &middot; auto ${Math.round(100 * p.my_share)}% @${Math.round(p.my_median_pick)}` : ''}</div></div>
       <div class="num"><b>${p.mean.toFixed(1)}</b> <span class="d">p90 ${p.p90.toFixed(0)}</span><br>${chg(p)}</div>`;
     frag.appendChild(li);
   }
@@ -462,6 +462,15 @@ function renderBanners() {
   const ageH = (Date.now() - Date.parse(m.built_utc)) / 3.6e6;
   if (!m.stale && ageH > 48 && !(m.slate.lock_ts && now >= m.slate.lock_ts)) b.appendChild(el('div', 'b-warn', `Last build ${Math.round(ageH)} h ago.`));
   if (!m.contest.verified) b.appendChild(el('div', 'b-warn', 'Contest settings not verified against the DK contest page.'));
+  const sc = m.scorecard;
+  if (sc && sc.held_out && sc.held_out[sc.published]) {
+    const ho = sc.held_out, pub = ho[sc.published];
+    const others = Object.keys(ho).filter((k) => k !== sc.published && k !== 'previous')
+      .map((k) => `${esc(k)} order ${ho[k].p_top1.toFixed(2)}%`).join(', ');
+    const qb1 = pub.rosters && pub.rosters.QB ? Math.round(100 * (pub.rosters.QB['1'] || 0)) : null;
+    b.appendChild(el('div', 'b-info', `Autopick test on held-out drafts: this list reaches the top 1% in ${pub.p_top1.toFixed(2)}% of drafts (${others}).`
+      + (qb1 != null ? ` One QB on ${qb1}% of its rosters.` : '')));
+  }
   if (m.slate.lock_ts && now < m.slate.lock_ts) b.appendChild(el('div', 'b-info', `Locks ${new Date(m.slate.lock_ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`));
 }
 

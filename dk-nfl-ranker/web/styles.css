@@ -74,3 +74,4 @@ footer { padding: 12px 8px 40px; color: var(--dim); font-size: 12px; }
 #rebuild button { flex: none; }
 #rebuild button:disabled { opacity: .5; }
 #rebuildMsg.bad { color: var(--bad); }
+.hint { color: var(--dim); font-size: 12px; margin: 2px 12px 6px; }
