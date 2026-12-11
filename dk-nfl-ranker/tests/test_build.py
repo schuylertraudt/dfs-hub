@@ -182,6 +182,35 @@ def test_scrubs_ordered_by_ceiling(slate_state):
         assert spearmanr(tail["tail_score"], tc).statistic > 0.5
 
 
+def test_unwanted_players_never_above_wanted(slate_state):
+    """Regression: field ADP used to pull players I never draft and whose value is negative
+    (Corum, ADP 18) above players I draft with clearly positive value."""
+    pool, res, adp, field = slate_state["main"]
+    pos = pool["position"].to_numpy()
+    T, _ = leaderboard_threshold(res.points, field, pos, BR)
+    rng = np.random.default_rng(4)
+    val = pre_rank(pool, res.points, T, adp, field, BR, 20, 0.2, rng)
+    gmax = float(np.abs(val["gain"]).max()) or 1.0
+    order = draft_order(pool, val["rank_score"].to_numpy(), adp, field, BR, 4, 3.0, 0.05, rng,
+                        points=res.points, T=T, gain_scale=gmax,
+                        ceiling=np.percentile(res.points, 90, axis=0),
+                        value_se=val["rank_score_se"].to_numpy(), share_full=0.5)
+    share, ts = order["my_share"].to_numpy(), order["tail_score"].to_numpy()
+    unwanted = (share == 0) & (ts < 0) & (ts > -1e8)
+    wanted = (share >= 0.5) & (ts > 0)
+    if unwanted.any() and wanted.any():
+        assert order["pre_rank"].to_numpy()[unwanted].min() > np.median(order["pre_rank"].to_numpy()[wanted])
+
+
+def test_value_to_pick_is_monotone():
+    from ranker.rank import value_to_pick
+    score = np.array([1.0, 0.5, 0.3, 0.2, 0.0, -0.1, -0.5, -1e9])
+    med = np.array([2.0, 8.0, 15.0, np.inf, 30.0, np.inf, np.inf, np.inf])
+    share = np.array([0.4, 0.3, 0.5, 0.0, 0.2, 0.0, 0.0, 0.0])
+    vp = value_to_pick(score, med, share, 42)
+    assert (np.diff(vp[:7]) > 0).all() and vp[7] > vp[6]
+
+
 @pytest.mark.parametrize("slate", ["main", "primetime"])
 def test_draft_order_builds_sane_rosters(slate_state, slate):
     """Regression: the simulated drafter used to take 3 TEs (scarcity without roster needs),

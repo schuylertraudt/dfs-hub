@@ -35,7 +35,7 @@ from .slate import build_slates, slate_players
 PLAYER_FIELDS = ["name", "short_name", "team", "opp", "home", "kickoff_ts", "position", "role",
                  "injury_status", "injury_type", "practice", "p_play", "mean", "p50", "p90", "p99",
                  "ecr_rank", "ecr_tier", "field_adp", "value_rank", "pre_rank", "gain", "leverage",
-                 "ceiling_rank", "my_share", "my_median_pick", "ecr_imputed", "cv"]
+                 "ceiling_rank", "my_share", "my_median_pick", "field_drafted", "ecr_imputed", "cv"]
 
 
 def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dict, seed: int) -> tuple:
@@ -46,9 +46,12 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
     P = res.points
     rng = np.random.default_rng(seed + 1)
     fm, rk = priors["field_model"], priors["rank"]
+    from . import rank as _rank
+    _rank.HIT_SOFTNESS = float(priors["rank"].get("hit_softness", 0.0))
     noise = float(priors["field"]["adp_noise_sd"])
+    slope = float(priors["field"].get("adp_noise_slope", 0.0))
     adp = field_adp(pool, P.mean(0), contest)
-    field = simulate_pods(pool, adp, contest, int(fm["n_pods"]), noise, rng)
+    field = simulate_pods(pool, adp, contest, int(fm["n_pods"]), noise, rng, noise_slope=slope)
     pos = pool["position"].to_numpy()
     T, field_scores = leaderboard_threshold(P, field, pos, contest)
     val = pre_rank(pool, P, T, adp, field, contest, int(rk["n_base"]), float(rk["leverage_weight"]), rng)
@@ -56,13 +59,14 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
     order = draft_order(pool, val["rank_score"].to_numpy(), adp, field, contest, int(rk["my_drafts_per_slot"]),
                         noise, float(rk["min_share"]), rng, points=P, T=T, gain_scale=gmax,
                         ceiling=np.percentile(P, 90, axis=0), share_full=float(rk.get("share_full", 0.25)),
-                        value_se=val["rank_score_se"].to_numpy())
+                        value_se=val["rank_score_se"].to_numpy(), noise_slope=slope)
 
     df = pool.copy()
     df["mean"] = P.mean(0)
     for q in (50, 90, 99):
         df[f"p{q}"] = np.percentile(P, q, axis=0)
     df["field_adp"] = adp
+    df["field_drafted"] = (field.pick_no > 0).mean(0).round(4)   # share of simulated pods that draft him
     df["kickoff_ts"] = df["kickoff_ts"].astype("Int64")
     df = df.join(val[["gain", "leverage", "ceiling_rank", "value_rank"]]).join(
         order[["pre_rank", "my_share", "my_median_pick"]])
@@ -88,7 +92,7 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
         "slate": {"id": slate.id, "label": slate.label, "teams": sorted(slate.teams),
                   "lock_ts": slate.lock_ts, "last_kickoff_ts": slate.last_kickoff_ts},
         "adp_method": ADP_METHOD,
-        "field_model": {"adp_noise_sd": noise, "n_pods": int(fm["n_pods"]),
+        "field_model": {"adp_noise_sd": noise, "adp_noise_slope": slope, "n_pods": int(fm["n_pods"]),
                         "rosters_scored": int(field_scores.shape[1])},
         "threshold": {"mean": float(T.mean()), "p10": float(np.percentile(T, 10)),
                       "p50": float(np.percentile(T, 50)), "p90": float(np.percentile(T, 90)),

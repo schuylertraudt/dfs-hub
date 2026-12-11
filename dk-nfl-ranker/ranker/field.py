@@ -14,7 +14,8 @@ QBs on 9 of 10 rosters. (The API has no 1-QB overall ranking; see
 docs/PHASE0_FINDINGS.md.)
 
 Field pods: pod_size drafters, snake order, each with a private board
-ADP + N(0, noise_sd) picks; a drafter takes the best available player that keeps
+ADP + N(0, noise_sd + noise_slope x ADP) picks (real drafters scatter more the
+later a player goes); a drafter takes the best available player that keeps
 his roster legal (position slots, caps, min_teams) and does not starve the pod:
 a pick at a position must leave enough players there for every other drafter's
 still-empty dedicated slots (matters in thin pools like Primetime: 6 QBs, 6 drafters).
@@ -109,7 +110,7 @@ def snake_picks(contest: Contest, slot: int) -> list[int]:
 
 def simulate_pods(pool: pd.DataFrame, adp: np.ndarray, contest: Contest, n_pods: int,
                   noise_sd: float, rng: np.random.Generator, me: int | None = None,
-                  my_choose=None) -> FieldDraft:
+                  my_choose=None, noise_slope: float = 0.0) -> FieldDraft:
     """me / my_choose: optional drafter slot controlled by my_choose(legal_indices,
     pick_no, next_pick_no_or_None, taken_mask, my_counts, my_roster) -> pool index."""
     N = len(pool)
@@ -122,8 +123,9 @@ def simulate_pods(pool: pd.DataFrame, adp: np.ndarray, contest: Contest, n_pods:
     pick_no = np.zeros((n_pods, N), int)
     short = 0
     my_picks = snake_picks(contest, me) if me is not None else []
+    sd = noise_sd + noise_slope * np.where(np.isfinite(adp), adp, N)
     for pod in range(n_pods):
-        boards = np.argsort(adp[None, :] + rng.normal(0.0, noise_sd, (P, N)), axis=1)
+        boards = np.argsort(adp[None, :] + sd[None, :] * rng.standard_normal((P, N)), axis=1)
         taken = np.zeros(N, bool)
         supply = np.bincount(pos_idx, minlength=len(contest.positions)).astype(int)
         counts = [[0] * len(contest.positions) for _ in range(P)]

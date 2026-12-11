@@ -98,7 +98,12 @@ sim:
   n_sims: 5000
   seed: 20261208
 field:
-  adp_noise_sd: 3.0
+  # each field drafter's board = ADP + N(0, sd), sd = adp_noise_sd + adp_noise_slope x ADP.
+  # Real drafters scatter more the later a player goes; with a flat sd every player past the
+  # pod's last pick had zero field ownership and full leverage. Assumed, not fitted: no DK ADP
+  # data is available from FantasyPros.
+  adp_noise_sd: 2.0
+  adp_noise_slope: 0.25
 
 # --- DST points allowed -------------------------------------------------------
 # Points allowed ~ Normal(def_pa projection, sd), clipped at 0, for the
@@ -110,8 +115,9 @@ dst:
 field_model:
   n_pods: 600            # simulated field pods (pod_size rosters each) for threshold + availability
 rank:
+  hit_softness: 5.0      # points: P(top 1%) counts Phi((score - T) / h) per sim, not 0/1 (near-misses count partly; far less noise)
   n_base: 60             # field rosters used as swap bases; each player is swapped in for every same-position member and averaged
   leverage_weight: 0.2   # score = g + w x leverage x clip(g / 0.10, 0, 1), g = gain / max|gain|; no leverage for players who don't add value
   my_drafts_per_slot: 40 # simulated drafts per slot for the pre_rank draft order
-  share_full: 0.25       # pre_rank key blends from max(ADP, value rank) to my median pick as my share of drafts rises to this
-  min_share: 0.05        # unused by the ordering (kept for config compatibility); see share_full
+  share_full: 0.5        # pre_rank key blends from the value -> pick line to my median pick as my share of drafts rises to this
+  min_share: 0.05        # players I take in fewer drafts don't shape the value -> pick curve that places players I rarely draft
