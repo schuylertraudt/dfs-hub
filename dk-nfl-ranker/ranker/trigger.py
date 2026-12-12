@@ -3,13 +3,15 @@ behind the site's basic auth, as
 
     GET  /api/status    {"running", "cooldown_s", "last": {...}}
     POST /api/rebuild   starts `python -m ranker.schedule --force` in the background
+    POST /api/variants  computes the other ranking-settings lists for the current build
+                        (python -m ranker.variants; no API calls), if neither it nor a build is running
     POST /api/adp?slate=main   body = DraftKings pre-draft rankings CSV; validated and saved to
                         data/adp/<slate>.csv for the next build (see dk_adp.py)
 
 It takes no parameters and runs only that one fixed command. Guards:
   * one build at a time (a live child process, or the build lock held by a cron run);
   * COOLDOWN_S between manual builds, so the FantasyPros key can't be burned through;
-  * POST needs the header X-DKR: rebuild / adp (matching the path) and, when the browser sends one, an Origin that
+  * POST needs the header X-DKR: rebuild / adp / variants (matching the path) and, when the browser sends one, an Origin that
     matches the Host. A cross-site page can't set that header without a CORS preflight,
     which this service never approves, so cached basic-auth credentials can't be reused
     from another site.
@@ -35,13 +37,17 @@ from urllib.parse import urlsplit
 from . import dk_adp
 from .bp_client import Budget
 from .config import ROOT, load_priors
+from . import schedule
 
 COOLDOWN_S = 600
 
 
 class Trigger:
     def __init__(self, cmd: list[str] | None = None, cwd: Path = ROOT, data_dir: Path = ROOT / "data",
-                 log_path: Path = ROOT / "logs" / "build.log", cooldown_s: float = COOLDOWN_S):
+                 log_path: Path = ROOT / "logs" / "build.log", cooldown_s: float = COOLDOWN_S,
+                 out_root: Path = ROOT / "out"):
+        self.out_root = out_root
+        self.variants_pid = data_dir / "variants.pid"
         self.cmd = cmd or [sys.executable, "-m", "ranker.schedule", "--force"]
         self.cwd = cwd
         self.lock_path = data_dir / "schedule_state.lock"
@@ -92,8 +98,20 @@ class Trigger:
             lim = 100
         bp = Budget(self.data_dir / "bp_calls.json", lim).status()
         return {"running": running, "cooldown_s": int(round(cooldown)), "last": last, "bp": bp,
+                "variants_running": schedule.variants_running(self.variants_pid),
                 "started_utc": (datetime.fromtimestamp(self.last_trigger, timezone.utc).isoformat()
                                 if self.last_trigger else None)}
+
+    def start_variants(self) -> tuple[int, dict]:
+        with self.mu:
+            if self.running():
+                return 409, {"error": "a build is running; the lists start when it finishes"}
+            if schedule.variants_running(self.variants_pid):
+                return 409, {"error": "already computing"}
+            proc = schedule.start_variants(self.out_root, self.variants_pid, self.log_path.parent / "variants.log")
+            if proc is None:
+                return 409, {"error": "no build published yet"}
+        return 202, {"started": True}
 
     def start(self) -> tuple[int, dict]:
         with self.mu:
@@ -137,7 +155,7 @@ def make_handler(trig: Trigger):
 
         def do_POST(self):
             path = urlsplit(self.path)
-            if path.path not in ("/api/rebuild", "/api/adp"):
+            if path.path not in ("/api/rebuild", "/api/adp", "/api/variants"):
                 return self._send(404, {"error": "not found"})
             if self.headers.get("X-DKR") != path.path.rsplit("/", 1)[1]:
                 return self._send(403, {"error": "missing X-DKR header"})
@@ -145,10 +163,10 @@ def make_handler(trig: Trigger):
             if origin and urlsplit(origin).netloc != self.headers.get("Host", ""):
                 return self._send(403, {"error": "cross-origin request refused"})
             n = int(self.headers.get("Content-Length") or 0)
-            if path.path == "/api/rebuild":
+            if path.path in ("/api/rebuild", "/api/variants"):
                 if n:
                     self.rfile.read(min(n, 1024))
-                code, body = trig.start()
+                code, body = trig.start() if path.path == "/api/rebuild" else trig.start_variants()
                 return self._send(code, body)
             if n <= 0 or n > dk_adp.MAX_BYTES:
                 return self._send(413, {"error": "send the CSV file (at most 2 MB)"})

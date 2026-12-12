@@ -135,6 +135,23 @@ def stop_variants(pid_file: Path = VARIANTS_PID) -> bool:
     return True
 
 
+def variants_running(pid_file: Path = VARIANTS_PID) -> bool:
+    try:
+        pid = int(pid_file.read_text().strip())
+    except (OSError, ValueError):
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:                                   # a finished child of this process is a zombie until reaped
+        return os.waitpid(pid, os.WNOHANG) == (0, 0)
+    except ChildProcessError:
+        return True
+
+
 def start_variants(out_root: Path, pid_file: Path = VARIANTS_PID, log_path: Path = ROOT / "logs" / "variants.log"):
     """Start ranker.variants in the background (own session), after the build lock is released."""
     import subprocess

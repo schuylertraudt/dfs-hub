@@ -106,3 +106,29 @@ def test_adp_upload(svc):
     assert (tmp / "adp" / "main.csv").read_bytes() == text
     assert not trig.running()                                            # upload does not start a build
 
+
+
+def test_variants_endpoint(tmp_path):
+    import time
+    out = tmp_path / "out"
+    trig = Trigger(cmd=[sys.executable, "-c", "pass"], cwd=tmp_path, data_dir=tmp_path,
+                   log_path=tmp_path / "logs" / "build.log", out_root=out)
+    srv = serve("127.0.0.1", 0, trig)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        assert call(url + "/api/variants", "POST")[0] == 403                       # needs X-DKR: variants
+        assert call(url + "/api/variants", "POST", {"X-DKR": "rebuild"})[0] == 403
+        code, body = call(url + "/api/variants", "POST", {"X-DKR": "variants"})
+        assert code == 409 and "no build" in body["error"]
+        out.mkdir()
+        (out / "index.json").write_text(json.dumps({"slates": []}))
+        code, body = call(url + "/api/variants", "POST", {"X-DKR": "variants"})
+        assert code == 202 and (tmp_path / "variants.pid").exists()
+        deadline = time.time() + 20
+        while call(url + "/api/status")[1]["variants_running"] and time.time() < deadline:
+            time.sleep(0.2)
+        assert call(url + "/api/status")[1]["variants_running"] is False
+        assert "variants: 0 jobs" in (tmp_path / "logs" / "variants.log").read_text()
+    finally:
+        srv.shutdown()

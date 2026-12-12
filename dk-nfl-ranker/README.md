@@ -72,7 +72,7 @@ The Info tab has a **Ranking settings** panel. Changes apply instantly, to every
   - for volatility and injury choices: `variants/sims-*.bin` and `thr-*.bin`, so the Live draft tab follows them.
   - `variants.json`: what is ready.
 - **Timing.** Lists appear one by one, most likely-used first. Each list gets `autopick.variant_time_budget_s` (120 s) and starts from the previous build's list for the same combination. The run uses one worker per core minus one, at low priority.
-- **Not ready yet.** If a combination isn't ready, the page shows the default list with a note and checks again every minute.
+- **Not ready yet.** If a combination isn't ready, the page shows the default list with a note saying whether the lists are computing, were never computed for this build (a build made before this feature, or the run was stopped), or failed (the error is kept in `variants.json`). The page checks again every 30 s. **Compute now** (`POST /api/variants`) starts `ranker.variants` for the current build without a rebuild or any API call, unless it or a build is already running.
 - **New builds.** A new build stops a running `ranker.variants` and starts it again for the new build.
 
 ## Phase 4: pre-rank (autopick list) and export

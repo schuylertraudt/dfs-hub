@@ -499,7 +499,7 @@ function renderInfo() {
   const vs = sets.variants && sets.variants.build === m.built_utc ? sets.variants : null;
   const vi = vs && !isDefault(curSettings()) && vs.done[setKey(curSettings())];
   if (vi && vi.p_top != null) rows.push(`Selected settings: top ${+(100 * vi.target).toFixed(0)}% in ${vi.p_top.toFixed(2)}% of held-out drafts`);
-  if (vs) rows.push(`Setting combinations ready: ${Object.keys(vs.done).length} of ${vs.total}`);
+  rows.push(variantState().text);
   if (!m.contest.verified) rows.push('Contest settings not verified against the DK contest page');
   for (const w of (m.warnings || []).filter((w) => !/not verified/.test(w))) rows.push(w);
   ul.innerHTML = '';
@@ -612,7 +612,7 @@ async function rebuildInit() {
 function rbAgo(iso) { const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 1 ? 'just now' : m < 120 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; }
 function rbShow(s) {
   const b = $('#rebuildBtn'), m = $('#rebuildMsg');
-  rb.status = s.running ? rb.status : s;
+  rb.status = s;
   rb.running = !!s.running;
   rb.lastFailed = !!(s.last && s.last.ok === false);
   b.disabled = s.running || s.cooldown_s > 0;
@@ -624,6 +624,7 @@ function rbShow(s) {
   }
   renderUpdated();
   renderInfo();
+  renderSettings();
   if (s.cooldown_s > 0 && !rb.timer) rb.timer = setTimeout(async () => { rb.timer = null; try { rbShow(await apiStatus()); } catch (e) { /* ignore */ } }, Math.min(60, s.cooldown_s + 1) * 1000);
 }
 function rbPoll(running) {
@@ -756,18 +757,50 @@ async function applySettings(refetch) {
   } else st.players = st.base;
   if (sims && sims.length === st.S * st.N) { st.sims = sims; st.thr = thr; }
   st.evalCache = null; feasCache.clear();
-  if (sets.pending) sets.timer = setTimeout(() => applySettings(true), 60000);
+  if (sets.pending) sets.timer = setTimeout(async () => {
+    try { rb.status = await apiStatus(); } catch (e) { /* no rebuild service */ }
+    applySettings(true);
+  }, 30000);
   renderPre(); renderLive(); renderInfo();
+}
+// Where the lists for the other settings stand: ready / computing / not started / failed.
+function variantState() {
+  const v = sets.variants && st.meta && sets.variants.build === st.meta.built_utc ? sets.variants : null;
+  const running = !!(rb.status && rb.status.variants_running) || !!(rb.status && rb.status.running);
+  const ready = v ? Object.keys(v.done).length : 1, total = v ? v.total : 24;
+  const errs = v && v.errors ? Object.values(v.errors) : [];
+  let text, canStart = false;
+  if (ready >= total) text = `All ${total} setting combinations ready.`;
+  else if (running) text = `Computing setting combinations: ${ready} of ${total} ready (about 1-2 min each).`;
+  else if (errs.length) { text = `Computing setting combinations failed (${errs[0]}). ${ready} of ${total} ready.`; canStart = true; }
+  else if (!v) { text = 'Setting combinations not computed for this build.'; canStart = true; }
+  else { text = `Computing stopped: ${ready} of ${total} ready.`; canStart = true; }
+  return { text, canStart: canStart && !!rb.status, running, failed: errs.length > 0 };
+}
+async function startVariants(btn) {
+  btn.disabled = true;
+  try {
+    const r = await fetch(API + 'variants', { method: 'POST', headers: { 'X-DKR': 'variants' }, cache: 'no-store' });
+    const b = await r.json().catch(() => ({}));
+    if (!r.ok && r.status !== 409) throw new Error(b.error || `HTTP ${r.status}`);
+    rb.status = await apiStatus();
+  } catch (e) { btn.textContent = 'Failed: ' + e.message; return; }
+  applySettings(true);
 }
 function renderSettings() {
   const cur = curSettings(), note = $('#setNote');
   const summary = isDefault(cur) ? 'defaults' : Object.keys(SETTINGS).filter((k) => cur[k] !== SETTINGS[k].def).map((k) => SETTINGS[k].options[cur[k]]).join(' / ');
   $('#setActive').textContent = summary;
-  const v = sets.variants && st.meta && sets.variants.build === st.meta.built_utc ? sets.variants : null;
-  $('#setMsg').textContent = v ? `${Object.keys(v.done).length} of ${v.total} setting combinations ready for this build.` : 'Other setting combinations are computed after each build.';
+  const vs = variantState();
+  const m = $('#setMsg'); m.innerHTML = '';
+  m.appendChild(document.createTextNode(vs.text + ' '));
+  if (vs.canStart) { const b = el('button', 'small', 'Compute now'); b.onclick = () => startVariants(b); m.appendChild(b); }
   note.hidden = isDefault(cur);
-  note.textContent = sets.pending ? `${summary}: not ready yet, showing the default list` : summary;
+  note.innerHTML = '';
   note.className = 'setnote' + (sets.pending ? ' warn' : '');
+  if (!sets.pending) { note.textContent = summary; return; }
+  note.appendChild(document.createTextNode(`${summary}: ` + (vs.running ? 'computing, showing the default list for now. ' : vs.failed ? 'failed, showing the default list. ' : 'not computed for this build, showing the default list. ')));
+  if (vs.canStart) { const b = el('button', 'small', 'Compute now'); b.onclick = () => startVariants(b); note.appendChild(b); }
 }
 function showErr(e) { $('#banners').appendChild(el('div', 'b-bad', esc(e.message || String(e)))); }
 

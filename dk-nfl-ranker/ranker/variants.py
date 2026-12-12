@@ -103,6 +103,32 @@ def _mark_done(slate_dir: Path, bid: str, done: dict) -> bool:
         return True
 
 
+def _mark_error(job: dict, msg: str) -> None:
+    slate_dir = Path(job["dir"])
+    with open(slate_dir / ".variants.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        f = slate_dir / "variants.json"
+        try:
+            idx = json.loads(f.read_text())
+        except (OSError, ValueError):
+            return
+        if idx.get("build") != job["build"]:
+            return
+        idx.setdefault("errors", {})[group_tag(job["group"])] = msg[-500:]
+        _write(f, json.dumps(idx))
+
+
+def run_group_safe(job: dict) -> list[str]:
+    """run_group, with a failure recorded in variants.json (the page shows it) instead of lost."""
+    import traceback
+    try:
+        return run_group(job)
+    except Exception as e:                 # noqa: BLE001
+        traceback.print_exc()
+        _mark_error(job, f"{type(e).__name__}: {e}")
+        return []
+
+
 def run_group(job: dict) -> list[str]:
     """One projection setting (volatility x injuries) of one slate: sims once, then one optimized
     list per ceiling. Runs in a worker process."""
@@ -218,12 +244,13 @@ def jobs_for(out_root: Path, now: float) -> list[dict]:
             cur = {"build": bid, "default": DEFAULT_KEY, "total": len(keys) + 1,
                    "done": {DEFAULT_KEY: {"file": "players.json"}},
                    "started_utc": datetime.now(timezone.utc).isoformat()}
-            _write(f, json.dumps(cur))
+        cur.pop("errors", None)            # retried in this run
+        _write(f, json.dumps(cur))
         for c, xs in groups():
             todo = [x for x in xs if key({**c, "ceiling": x}) not in cur["done"]]
             if todo:
                 jobs.append({"dir": str(d), "build": bid, "group": c, "ceilings": todo})
-    # the soonest-locking slate first, then by group priority
+    # index.json is sorted by lock time: the soonest-locking slate first, then by group priority
     return jobs
 
 
@@ -241,10 +268,10 @@ def main(argv=None) -> int:
     n = 0
     if a.workers <= 1:
         for j in jobs:
-            n += len(run_group(j))
+            n += len(run_group_safe(j))
     else:
         with ProcessPoolExecutor(a.workers) as ex:
-            for f in as_completed([ex.submit(run_group, j) for j in jobs]):
+            for f in as_completed([ex.submit(run_group_safe, j) for j in jobs]):
                 n += len(f.result())
     print(f"=== variants done: {n} lists in {time.time() - t0:.0f} s", flush=True)
     return 0

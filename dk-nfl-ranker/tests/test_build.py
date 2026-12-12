@@ -257,6 +257,12 @@ def test_end_to_end_build(fx, tmp_path):
     run(from_snapshot=snap, out_root=out, now=now, priors=small_priors(), slates=["main"], data_dir=data)
     assert (d / "variants_prev" / "top20.half.fp.json").exists() and not (d / "variants").exists()
     assert variants.run_group({**jobs[0], "priors": small_priors()}) == []
+    # a failing group is recorded in variants.json for the page
+    jobs = [j for j in variants.jobs_for(out, now.timestamp()) if j["dir"].endswith("main")]
+    variants.run_group_safe({**jobs[0], "priors": {"broken": True}})
+    idx = json.loads((d / "variants.json").read_text())
+    assert "KeyError" in idx["errors"]["half.fp"]
+    assert "errors" not in json.loads((variants.jobs_for(out, now.timestamp()) and d / "variants.json").read_text())
     assert not (d / "variants").exists()
 
     # after primetime locks, a rebuild leaves it alone

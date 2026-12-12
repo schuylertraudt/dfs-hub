@@ -185,8 +185,8 @@ The **Rebuild now** button sits under the banners. It fetches fresh FantasyPros 
   - one build at a time (a scheduled build blocks it too);
   - 10 minutes between button presses;
   - no parameters: it only runs `ranker.schedule --force`.
-- **Backend:** `ranker/trigger.py`, run by systemd as `dkr` and listening on 127.0.0.1:8099. nginx exposes it behind the same password at `/api/status` (GET), `/api/rebuild` (POST) and `/api/adp` (POST, DK ADP upload).
-- **Cross-site protection:** POST requires an `X-DKR` header naming the endpoint (`rebuild`, `adp`) and a same-site Origin, so another website can't reuse your saved password.
+- **Backend:** `ranker/trigger.py`, run by systemd as `dkr` and listening on 127.0.0.1:8099. nginx exposes it behind the same password at `/api/status` (GET), `/api/rebuild` (POST), `/api/adp` (POST, DK ADP upload) and `/api/variants` (POST, compute the other settings' lists).
+- **Cross-site protection:** POST requires an `X-DKR` header naming the endpoint (`rebuild`, `adp`, `variants`) and a same-site Origin, so another website can't reuse your saved password.
 - **If the button doesn't appear:** the page can't reach `/api/status`. Check `systemctl status dk-nfl-ranker-trigger`.
 
 ## 10. Troubleshooting
