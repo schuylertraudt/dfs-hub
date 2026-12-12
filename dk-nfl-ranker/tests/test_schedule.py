@@ -101,3 +101,14 @@ def test_prune(tmp_path):
     assert prune(tmp_path, now, keep_days=10) == ["2026-w12-x-main"]
     assert not old.exists() and new.exists()
     assert [s["dir"] for s in json.loads((tmp_path / "index.json").read_text())["slates"]] == ["2026-w14-x-main"]
+
+
+def test_variants_process_control(tmp_path):
+    import subprocess
+    import sys
+    pid = tmp_path / "v.pid"
+    assert schedule.stop_variants(pid) is False                     # nothing running
+    assert schedule.start_variants(tmp_path, pid, tmp_path / "v.log") is None   # no build published
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+    pid.write_text(str(p.pid))
+    assert schedule.stop_variants(pid) is True and p.wait(5) != 0 and not pid.exists()

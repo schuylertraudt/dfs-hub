@@ -1,4 +1,4 @@
-"""Ranking settings the site can change (data/settings.json), applied to the priors at build time.
+"""Ranking settings the site can switch between, as changes to the priors.
 
     ceiling     what the pre-rank optimizes for: finishing in the top X% of the field.
                 top1 rewards ceiling most; top50 is close to plain projected points.
@@ -7,15 +7,13 @@
     injuries    fp: FantasyPros' play probability for questionable players (default);
                 status: a fixed probability by designation (Q 0.75), ignoring FP's number.
 
-Settings apply to every slate; a change takes effect at the next build.
+The build publishes the default combination; ranker.variants precomputes the others and the
+site switches between them in the browser (no rebuild).
 """
 
 from __future__ import annotations
 
 import copy
-import json
-import os
-from pathlib import Path
 
 SCHEMA: dict[str, dict] = {
     "ceiling": {"default": "top1", "options": {
@@ -27,51 +25,10 @@ SCHEMA: dict[str, dict] = {
 }
 TARGET = {"top1": 0.01, "top5": 0.05, "top20": 0.20, "top50": 0.50}
 VOLATILITY = {"off": (0.0, [0.85, 1.25]), "half": (0.5, [0.85, 1.25]), "full": (1.0, [0.75, 1.5])}
-FILE = "settings.json"
-
-
-class SettingsError(ValueError):
-    pass
 
 
 def defaults() -> dict:
     return {k: v["default"] for k, v in SCHEMA.items()}
-
-
-RETIRED = {"stacking"}     # settings that no longer exist; ignored in saved files and requests
-
-
-def validate(raw) -> dict:
-    if not isinstance(raw, dict):
-        raise SettingsError("settings must be a JSON object")
-    raw = {k: v for k, v in raw.items() if k not in RETIRED}
-    unknown = set(raw) - set(SCHEMA)
-    if unknown:
-        raise SettingsError(f"unknown setting(s): {', '.join(sorted(unknown))}")
-    out = defaults()
-    for k, v in raw.items():
-        if v not in SCHEMA[k]["options"]:
-            raise SettingsError(f"{k}: must be one of {', '.join(SCHEMA[k]['options'])}")
-        out[k] = v
-    return out
-
-
-def load(data_dir: Path) -> dict:
-    f = Path(data_dir) / FILE
-    try:
-        return validate(json.loads(f.read_text()))
-    except (OSError, ValueError):
-        return defaults()
-
-
-def save(data_dir: Path, raw) -> dict:
-    s = validate(raw)
-    d = Path(data_dir)
-    d.mkdir(parents=True, exist_ok=True)
-    tmp = d / (FILE + ".tmp")
-    tmp.write_text(json.dumps(s, indent=1))
-    os.replace(tmp, d / FILE)
-    return s
 
 
 def apply(priors: dict, s: dict) -> dict:

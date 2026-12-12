@@ -12,7 +12,8 @@ A due run is attempted on each tick until it succeeds, up to MAX_ATTEMPTS, while
 inside WINDOW. On API failure the last good builds stay published and get a
 freshness warning (ranker.build / export.mark_stale). After a successful build,
 slates that locked more than KEEP_DAYS ago and raw snapshots older than
-RAW_KEEP_DAYS are deleted.
+RAW_KEEP_DAYS are deleted, and ranker.variants starts in the background to add the
+lists for the other ranking settings (a new build stops a running one).
 """
 
 from __future__ import annotations
@@ -115,6 +116,40 @@ def build_once(out_root: Path, now_utc: datetime, build_argv: list[str] | None =
     return rc
 
 
+VARIANTS_PID = ROOT / "data" / "variants.pid"
+
+
+def stop_variants(pid_file: Path = VARIANTS_PID) -> bool:
+    """Stop a running ranker.variants (its lists belong to the build being replaced)."""
+    import signal
+    try:
+        pid = int(pid_file.read_text().strip())
+    except (OSError, ValueError):
+        return False
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return False
+    finally:
+        pid_file.unlink(missing_ok=True)
+    return True
+
+
+def start_variants(out_root: Path, pid_file: Path = VARIANTS_PID, log_path: Path = ROOT / "logs" / "variants.log"):
+    """Start ranker.variants in the background (own session), after the build lock is released."""
+    import subprocess
+    if not (out_root / "index.json").exists():
+        return None
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "ab") as log:
+        proc = subprocess.Popen([sys.executable, "-m", "ranker.variants", "--out", str(out_root)], cwd=ROOT,
+                                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                start_new_session=True)
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_text(str(proc.pid))
+    return proc
+
+
 def acquire_lock(f, wait_s: float = 3.0) -> bool:
     """Exclusive non-blocking lock, retried briefly: ranker.trigger probes the same lock."""
     import time
@@ -135,6 +170,7 @@ def main(argv=None) -> int:
     ap.add_argument("--next", action="store_true", help="print the next scheduled runs and exit")
     ap.add_argument("--out", type=Path, default=ROOT / "out")
     ap.add_argument("--state", type=Path, default=ROOT / "data" / "schedule_state.json")
+    ap.add_argument("--no-variants", action="store_true", help="skip the other settings combinations")
     a = ap.parse_args(argv)
     now = datetime.now(timezone.utc)
 
@@ -160,6 +196,8 @@ def main(argv=None) -> int:
 
     a.out.mkdir(parents=True, exist_ok=True)
     print(f"=== {now.isoformat()} run {key} attempt {rec['attempts'] + 1}", flush=True)
+    if stop_variants():
+        print("stopped the previous build's variant lists", flush=True)
     rc = build_once(a.out, now)
     rec = {"attempts": rec["attempts"] + 1, "ok": rc == 0, "last_rc": rc, "last_utc": now.isoformat()}
     state = {k: v for k, v in _load_state(a.state).items()
@@ -167,6 +205,9 @@ def main(argv=None) -> int:
     state[key] = rec
     _save_state(a.state, state)
     print(f"=== done rc={rc}", flush=True)
+    lock.close()
+    if rc == 0 and not a.no_variants:
+        start_variants(a.out)
     return rc
 
 

@@ -283,7 +283,7 @@ function injTag(p) {
 }
 function game(p) { return `${esc(p.team)} ${p.home === false ? '@' : 'v'} ${esc(p.opp || '')}`; }
 function chg(p) {
-  if (p.rank_change == null) return st.meta.previous_build_found ? '<span class="new">new</span>' : '';
+  if (p.rank_change == null) return st.meta.previous_build_found && p.newTag !== false ? '<span class="new">new</span>' : '';
   if (p.rank_change > 0) return `<span class="up">&#9650;${p.rank_change}</span>`;
   if (p.rank_change < 0) return `<span class="down">&#9660;${-p.rank_change}</span>`;
   return '';
@@ -305,7 +305,7 @@ function renderPre() {
   renderSettings();
   const ol = $('#prelist'); ol.innerHTML = '';
   const frag = document.createDocumentFragment();
-  for (const p of st.players) {
+  for (const p of st.players.slice().sort((a, b) => a.pre_rank - b.pre_rank)) {
     if (st.posPre !== 'ALL' && p.position !== st.posPre) continue;
     const li = el('li', 'row' + (p.p_play <= 0 ? ' dead' : ''));
     li.innerHTML = `<div class="rk">${p.pre_rank}</div>
@@ -496,6 +496,10 @@ function renderInfo() {
     rows.push(`Draft test (held-out drafts): top ${tgt}% in ${pub.p_top1.toFixed(2)}% of drafts (${others})`
       + (qb1 != null ? `; one QB on ${qb1}% of rosters` : ''));
   }
+  const vs = sets.variants && sets.variants.build === m.built_utc ? sets.variants : null;
+  const vi = vs && !isDefault(curSettings()) && vs.done[setKey(curSettings())];
+  if (vi && vi.p_top != null) rows.push(`Selected settings: top ${+(100 * vi.target).toFixed(0)}% in ${vi.p_top.toFixed(2)}% of held-out drafts`);
+  if (vs) rows.push(`Setting combinations ready: ${Object.keys(vs.done).length} of ${vs.total}`);
   if (!m.contest.verified) rows.push('Contest settings not verified against the DK contest page');
   for (const w of (m.warnings || []).filter((w) => !/not verified/.test(w))) rows.push(w);
   ul.innerHTML = '';
@@ -518,7 +522,8 @@ async function loadSlate(dir) {
   st.dir = dir; st.sims = null; st.thr = null; st.sel = null; feasCache.clear();
   store.set('dkr:lastSlate', dir);
   const [meta, players] = await Promise.all([getJSON(dir + '/meta.json'), getJSON(dir + '/players.json')]);
-  st.meta = meta; st.players = players;
+  st.meta = meta; st.players = players; st.base = players; st.baseSims = null; st.baseThr = null;
+  sets.cache.clear(); sets.variants = null;
   st.N = players.length; st.S = 0;
   st.idToCol = new Map(players.map((p, j) => [p.id, j]));
   loadDraft();
@@ -529,8 +534,9 @@ async function loadSlate(dir) {
   const [sims, thr] = await Promise.all([getBin(dir + '/' + meta.files.sims.file), getBin(dir + '/' + meta.files.thresholds.file)]);
   if (st.dir !== dir) return;              // slate switched meanwhile
   if (sims.length !== S * N || N !== st.N || thr.length !== S) throw new Error('sims shape mismatch');
-  st.sims = sims; st.thr = thr; st.S = S;
+  st.sims = sims; st.thr = thr; st.S = S; st.baseSims = sims; st.baseThr = thr;
   st.loadMs = performance.now() - t0;
+  await applySettings(false);
   renderLive();
   $('#foot').textContent = footText();
 }
@@ -551,7 +557,7 @@ async function init() {
   $('#q').oninput = (e) => { st.q = e.target.value; clearTimeout(qt); qt = setTimeout(renderLive, 120); };
   $('#adpFile').onchange = (e) => uploadAdp(e.target.files[0]).finally(() => { e.target.value = ''; });
   $('#copy').onclick = async () => {
-    const txt = st.players.filter((p) => st.posPre === 'ALL' || p.position === st.posPre)
+    const txt = st.players.slice().sort((a, b) => a.pre_rank - b.pre_rank).filter((p) => st.posPre === 'ALL' || p.position === st.posPre)
       .map((p) => `${p.pre_rank}. ${p.name} ${p.position} ${p.team}`).join('\n');
     try { await navigator.clipboard.writeText(txt); $('#copy').textContent = 'Copied'; } catch (e) { $('#copy').textContent = 'Copy failed'; }
     setTimeout(() => { $('#copy').textContent = 'Copy list'; }, 1500);
@@ -680,50 +686,88 @@ function renderAdp() {
     : 'Field ADP: model (no DK file uploaded for this slate)';
   $('#adpMsg').className = 'd';
 }
-// Ranking settings (data/settings.json via the trigger service); applied at the next build.
-const SET_LABELS = { ceiling: 'Optimize for', volatility: 'Volatility (expert disagreement)', injuries: 'Injuries' };
-const sets = { schema: null, saved: null };
-async function settingsInit() {
-  let body;
-  try {
-    const r = await fetch(API + 'settings', { cache: 'no-store' });
-    if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) return;
-    body = await r.json();
-  } catch (e) { return; }
-  sets.schema = body.schema; sets.saved = body.settings;
+// Ranking settings: switch between lists precomputed for every combination (ranker.variants).
+// The choice is kept in this browser; nothing is sent to the server.
+const SETTINGS = {
+  ceiling: { label: 'Optimize for', def: 'top1', options: { top1: 'Top 1% (max ceiling)', top5: 'Top 5%', top20: 'Top 20%', top50: 'Top 50% (projection)' } },
+  volatility: { label: 'Volatility (expert disagreement)', def: 'half', options: { off: 'Off', half: 'Half (default)', full: 'Full' } },
+  injuries: { label: 'Injuries', def: 'fp', options: { fp: 'FantasyPros play probability', status: 'By status only (Q = 75%)' } },
+};
+const sets = { cur: null, variants: null, cache: new Map(), timer: null };
+function curSettings() {
+  if (!sets.cur) {
+    const s = store.get('dkr:settings') || {};
+    sets.cur = {};
+    for (const [k, d] of Object.entries(SETTINGS)) sets.cur[k] = d.options[s[k]] ? s[k] : d.def;
+  }
+  return sets.cur;
+}
+const setKey = (s) => Object.keys(SETTINGS).map((k) => s[k]).join('.');
+const isDefault = (s) => Object.keys(SETTINGS).every((k) => s[k] === SETTINGS[k].def);
+function settingsInit() {
   const form = $('#setForm'); form.innerHTML = '';
-  for (const [k, def] of Object.entries(sets.schema)) {
-    const lab = el('label', '', esc(SET_LABELS[k] || k));
+  const cur = curSettings();
+  for (const [k, def] of Object.entries(SETTINGS)) {
     const sel = document.createElement('select'); sel.dataset.key = k;
     for (const [v, txt] of Object.entries(def.options)) {
       const o = document.createElement('option'); o.value = v; o.textContent = txt; sel.appendChild(o);
     }
-    sel.value = sets.saved[k];
-    form.appendChild(lab); form.appendChild(sel);
+    sel.value = cur[k];
+    sel.onchange = () => { cur[k] = sel.value; store.set('dkr:settings', cur); applySettings(true); };
+    form.appendChild(el('label', '', esc(def.label))); form.appendChild(sel);
   }
-  $('#setSave').onclick = saveSettings;
   $('#settings').hidden = false;
-  renderSettings();
 }
-async function saveSettings() {
-  const m = $('#setMsg'), body = {};
-  document.querySelectorAll('#setForm select').forEach((s) => { body[s.dataset.key] = s.value; });
-  m.textContent = 'Saving...'; m.className = 'd';
+async function loadVariantsIndex() {
   try {
-    const r = await fetch(API + 'settings', { method: 'POST', headers: { 'X-DKR': 'settings', 'Content-Type': 'application/json' }, body: JSON.stringify(body), cache: 'no-store' });
-    const b = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(b.error || `HTTP ${r.status}`);
-    sets.saved = b.settings;
-    renderSettings();
-    m.textContent = 'Saved. Rebuild to apply (all slates).';
-  } catch (e) { m.textContent = 'Save failed: ' + e.message; m.className = 'bad'; }
+    const r = await fetch(DATA + st.dir + '/variants.json', { cache: 'no-cache' });
+    sets.variants = r.ok ? await r.json() : null;
+  } catch (e) { sets.variants = null; }
+}
+async function cachedJSON(path) {
+  if (!sets.cache.has(path)) sets.cache.set(path, getJSON(path).catch((e) => { sets.cache.delete(path); throw e; }));
+  return sets.cache.get(path);
+}
+async function cachedBin(path) {
+  if (!sets.cache.has(path)) sets.cache.set(path, getBin(path).catch((e) => { sets.cache.delete(path); throw e; }));
+  return sets.cache.get(path);
+}
+// Swap the selected list (and, for projection-changing settings, the live tab's sims) into st.
+async function applySettings(refetch) {
+  if (!st.meta) return;
+  const dir = st.dir, cur = curSettings(), key = setKey(cur);
+  clearTimeout(sets.timer);
+  if (refetch || !sets.variants || sets.variants.build !== st.meta.built_utc) await loadVariantsIndex();
+  const v = sets.variants && sets.variants.build === st.meta.built_utc ? sets.variants : null;
+  const info = !isDefault(cur) && v && v.done[key];
+  let rows = null, sims = st.baseSims, thr = st.baseThr;
+  sets.pending = !isDefault(cur) && !info;
+  if (info) {
+    try {
+      rows = await cachedJSON(dir + '/' + info.file);
+      if (info.sims && st.baseSims) [sims, thr] = await Promise.all([cachedBin(dir + '/' + info.sims), cachedBin(dir + '/' + info.thresholds)]);
+    } catch (e) { rows = null; sims = st.baseSims; thr = st.baseThr; sets.pending = true; }
+  }
+  if (st.dir !== dir) return;
+  if (rows) {
+    const by = new Map(rows.map((r) => [r.id, r]));
+    const newTag = rows.some((r) => r.rank_change != null);     // no earlier list for this combination: no "new" tags
+    st.players = st.base.map((p) => { const r = by.get(p.id); return r ? { ...p, ...r, newTag } : p; });
+  } else st.players = st.base;
+  if (sims && sims.length === st.S * st.N) { st.sims = sims; st.thr = thr; }
+  st.evalCache = null; feasCache.clear();
+  if (sets.pending) sets.timer = setTimeout(() => applySettings(true), 60000);
+  renderPre(); renderLive(); renderInfo();
 }
 function renderSettings() {
-  const cur = st.meta && st.meta.settings;
-  $('#setActive').textContent = cur ? Object.keys(cur).map((k) => cur[k].label).join(' / ') : 'defaults';
-  if (!sets.saved || !cur) return;
-  const differs = Object.keys(sets.saved).some((k) => cur[k] && cur[k].value !== sets.saved[k]);
-  if (differs && !$('#setMsg').textContent) { $('#setMsg').textContent = 'Saved settings differ from this build: rebuild to apply.'; $('#setMsg').className = 'd'; }
+  const cur = curSettings(), note = $('#setNote');
+  const summary = isDefault(cur) ? 'defaults' : Object.keys(SETTINGS).filter((k) => cur[k] !== SETTINGS[k].def).map((k) => SETTINGS[k].options[cur[k]]).join(' / ');
+  $('#setActive').textContent = summary;
+  const v = sets.variants && st.meta && sets.variants.build === st.meta.built_utc ? sets.variants : null;
+  $('#setMsg').textContent = v ? `${Object.keys(v.done).length} of ${v.total} setting combinations ready for this build.` : 'Other setting combinations are computed after each build.';
+  note.hidden = isDefault(cur);
+  note.textContent = sets.pending ? `${summary}: not ready yet, showing the default list` : summary;
+  note.className = 'setnote' + (sets.pending ? ' warn' : '');
 }
 function showErr(e) { $('#banners').appendChild(el('div', 'b-bad', esc(e.message || String(e)))); }
 

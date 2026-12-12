@@ -58,15 +58,22 @@ DK's contest page offers a pre-draft rankings CSV (ID, Name, Position, ADP, Team
 - **Matching.** Players are matched by name and position, then by last name, team and position. The build ignores a file, with a warning, if it was uploaded more than 6.5 days before the slate locks or if under 80% of its ranked players match the slate.
 
 ## Ranking settings
-The Info tab has a **Ranking settings** panel. Saving writes `data/settings.json` (via `POST /api/settings`). The new settings apply to every slate at the next build. `ranker/settings.py` maps them onto `priors.yaml`.
+The Info tab has a **Ranking settings** panel. Changes apply instantly, to every slate, and are kept in the browser. Nothing is sent to the server.
 
 | Setting | Options | Effect |
 |---|---|---|
-| Optimize for | top 1% (default), 5%, 20%, 50% | The finish the list optimizer targets (`autopick.target_percentile`). Top 1% rewards ceiling most. Top 50% is close to ranking by projection. The published cutoff and the live tab stay at the contest's top 1%. |
+| Optimize for | top 1% (default), 5%, 20%, 50% | The finish the list optimizer targets. Top 1% rewards ceiling most. Top 50% is close to ranking by projection. The live tab's cutoff stays at the contest's top 1%. |
 | Volatility (expert disagreement) | off, half (default), full | How much a RB/WR/TE's ECR rank spread widens his range: shrink 0 / 0.5 / 1.0, clamp [0.85, 1.25] or [0.75, 1.5] for full. QB volatility from rushing share applies in all three. |
-| Injuries | FantasyPros (default), status only | Questionable players: FP's play probability, or a fixed 0.75 (`injury.use_api_probability`). |
+| Injuries | FantasyPros (default), status only | Questionable players: FP's play probability, or a fixed 0.75. |
 
-A previous list built under different settings is not used as a starting point or baseline, so the keep-previous rule does not hold the old order against the change. The Info tab and `meta.settings` show the settings a build used.
+**How the switch is instant.** `ranker.build` publishes the default combination. Then `ranker.schedule` starts `ranker.variants` in the background, which optimizes the other 23 combinations for every unlocked slate. It uses the build's snapshot (no API calls), field ADP and sim seed, so a list differs from the default only through the setting.
+- **Output, per slate:**
+  - `variants/<ceiling>.<volatility>.<injuries>.json`: rank, autopick share, projections and play probability per player.
+  - for volatility and injury choices: `variants/sims-*.bin` and `thr-*.bin`, so the Live draft tab follows them.
+  - `variants.json`: what is ready.
+- **Timing.** Lists appear one by one, most likely-used first. Each list gets `autopick.variant_time_budget_s` (120 s) and starts from the previous build's list for the same combination. The run uses one worker per core minus one, at low priority.
+- **Not ready yet.** If a combination isn't ready, the page shows the default list with a note and checks again every minute.
+- **New builds.** A new build stops a running `ranker.variants` and starts it again for the new build.
 
 ## Phase 4: pre-rank (autopick list) and export
 `python -m ranker.build [--from-snapshot DIR] [--slate main]` builds and publishes every slate of the contest to `out/`.

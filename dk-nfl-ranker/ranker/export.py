@@ -87,6 +87,12 @@ def publish_slate(out_root: Path, name: str, players: pd.DataFrame, points: np.n
     players["rank_change"] = pd.array([None if p is None else int(p) - int(c)
                                        for p, c in zip(prev_rank, players["pre_rank"])], dtype="Int64")
 
+    # last build's variant lists (ranker.variants): starting points and rank changes for the next ones
+    if (final / "variants").is_dir():
+        (stage / "variants_prev").mkdir()
+        for f in (final / "variants").glob("*.json"):
+            shutil.copy2(f, stage / "variants_prev" / f.name)
+
     S, N = points.shape
     write_bin(stage / "sims.bin", points)
     write_bin(stage / "thresholds.bin", thresholds)

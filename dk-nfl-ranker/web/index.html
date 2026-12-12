@@ -24,6 +24,7 @@
       <div class="chips" data-for="pre"></div>
       <button id="copy" class="small">Copy list</button>
     </div>
+    <div id="setNote" class="setnote" hidden></div>
     <ol id="prelist" class="list"></ol>
   </section>
   <section id="live" class="view">
@@ -54,8 +55,8 @@
     <details id="settings" open hidden>
       <summary class="small">Ranking settings: <span id="setActive" class="d"></span></summary>
       <div id="setForm" class="setform"></div>
-      <div class="bar"><button id="setSave" class="small">Save</button><span id="setMsg" class="d"></span></div>
-      <p class="hint">Optimize for: the finish the list is built to reach. Top 1% favors ceiling; top 50% is close to ranking by projection. Volatility: how much expert disagreement widens a RB/WR/TE's range. Settings apply to all slates at the next rebuild.</p>
+      <p id="setMsg" class="hint"></p>
+      <p class="hint">Optimize for: the finish the list is built to reach. Top 1% favors ceiling; top 50% is close to ranking by projection. Volatility: how much expert disagreement widens a RB/WR/TE's range. Changes apply instantly, to every slate, in this browser; the Live draft tab follows the volatility and injury choices.</p>
     </details>
         <h3>Reading the list</h3>
     <p class="hint">Take the highest-ranked player still available. Stacking is not counted in the pre-rank; the Live draft tab adds it for the roster you have. "auto 35% @12": drafting top-down from this list takes him in 35% of simulated drafts, around pick 12.</p>

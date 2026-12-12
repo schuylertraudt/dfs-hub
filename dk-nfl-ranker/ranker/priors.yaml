@@ -125,6 +125,7 @@ autopick:
   test_drafts_per_slot: 40   # held-out drafts (and held-out half of the sims) for the final check
   min_z: 2.0             # a list move is kept only if its paired gain is at least this many standard errors
   max_passes: 6
+  variant_time_budget_s: 120   # per list for the other settings combinations (ranker.variants)
   time_budget_s: 240     # per slate
   # Field ADP: DraftKings' own ADP when its pre-draft rankings file has been uploaded for the
   # slate (site: Upload DK ADP), else the model ADP built from FantasyPros ECR. The list is

@@ -165,6 +165,7 @@ Then open `https://dfshub.capitaltechnologies.net/` on your phone and log in. Ad
 | Build now | The **Rebuild now** button on the page. From the shell: `sudo -u dkr bash -c 'cd /opt/dk-nfl-ranker && .venv/bin/python -m ranker.schedule --force'` (no cooldown) |
 | Button service | `systemctl status dk-nfl-ranker-trigger`, `journalctl -u dk-nfl-ranker-trigger -n 50` |
 | Watch a build | `tail -f /opt/dk-nfl-ranker/logs/build.log` |
+| Watch the other settings combinations being computed | `tail -f /opt/dk-nfl-ranker/logs/variants.log` |
 | Deploy new code | `cd ~/dfs-hub && git pull && sudo dk-nfl-ranker/deploy/setup.sh --domain dfshub.capitaltechnologies.net --user draft --no-build`. Key, password, data and certificate are kept. The nginx site is rewritten from the template and certbot re-applies the existing certificate. |
 | Change the site password | `sudo htpasswd -B /etc/nginx/dk-nfl-ranker.htpasswd draft` |
 | Add another user | `sudo htpasswd -B /etc/nginx/dk-nfl-ranker.htpasswd otheruser` |
@@ -184,8 +185,8 @@ The **Rebuild now** button sits under the banners. It fetches fresh FantasyPros 
   - one build at a time (a scheduled build blocks it too);
   - 10 minutes between button presses;
   - no parameters: it only runs `ranker.schedule --force`.
-- **Backend:** `ranker/trigger.py`, run by systemd as `dkr` and listening on 127.0.0.1:8099. nginx exposes it behind the same password at `/api/status` (GET), `/api/rebuild` (POST), `/api/adp` (POST, DK ADP upload) and `/api/settings` (GET/POST, ranking settings).
-- **Cross-site protection:** POST requires an `X-DKR` header naming the endpoint (`rebuild`, `adp`, `settings`) and a same-site Origin, so another website can't reuse your saved password.
+- **Backend:** `ranker/trigger.py`, run by systemd as `dkr` and listening on 127.0.0.1:8099. nginx exposes it behind the same password at `/api/status` (GET), `/api/rebuild` (POST) and `/api/adp` (POST, DK ADP upload).
+- **Cross-site protection:** POST requires an `X-DKR` header naming the endpoint (`rebuild`, `adp`) and a same-site Origin, so another website can't reuse your saved password.
 - **If the button doesn't appear:** the page can't reach `/api/status`. Check `systemctl status dk-nfl-ranker-trigger`.
 
 ## 10. Troubleshooting

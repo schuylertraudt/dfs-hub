@@ -25,21 +25,6 @@ def test_apply_does_not_mutate():
     assert p["autopick"]["target_percentile"] == 0.01 and p["cv_scale"]["shrink"] == 0.5
 
 
-def test_validate_and_round_trip(tmp_path):
-    assert settings.load(tmp_path) == settings.defaults()
-    with pytest.raises(settings.SettingsError):
-        settings.validate({"ceiling": "top2"})
-    with pytest.raises(settings.SettingsError):
-        settings.validate({"bogus": "x"})
-    with pytest.raises(settings.SettingsError):
-        settings.validate([1])
-    assert settings.validate({"stacking": "on", "ceiling": "top5"}) == {**settings.defaults(), "ceiling": "top5"}
-    s = settings.save(tmp_path, {"volatility": "off"})
-    assert s == {**settings.defaults(), "volatility": "off"} == settings.load(tmp_path)
-    (tmp_path / "settings.json").write_text("{bad")
-    assert settings.load(tmp_path) == settings.defaults()
-
-
 def test_injury_source():
     p = load_priors()
     assert probability_of_playing("Q", 0.19, "Q", p) == (0.19, "api")

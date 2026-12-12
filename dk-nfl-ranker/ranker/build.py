@@ -57,7 +57,7 @@ def previous_list(out_root: Path | None, name: str, pool: pd.DataFrame, settings
         return None
     if settings is not None:
         old = {k: v.get("value") for k, v in (meta.get("settings") or {}).items()
-               if k not in settings_mod.RETIRED} or settings_mod.defaults()
+               if k in settings_mod.SCHEMA} or settings_mod.defaults()
         if old != settings:
             return None
     loc = {int(i): k for k, i in enumerate(pool.index)}
@@ -191,7 +191,8 @@ def run(season=None, week=None, from_snapshot=None, contest_name="dk_battle_roya
     contest = load_contest(contest_name)
     out_root = Path(out_root or ROOT / "out")
     data_dir = Path(data_dir or ROOT / "data")
-    st = settings_mod.load(data_dir)
+    # the published list uses the default settings; ranker.variants adds the other combinations
+    st = settings_mod.defaults()
     priors = settings_mod.apply(priors or load_priors(), st)
     now = now or datetime.now(timezone.utc)
     full, norm_meta, _snap = ingest(season, week, from_snapshot, priors)

@@ -226,24 +226,38 @@ def test_end_to_end_build(fx, tmp_path):
     assert meta["settings"]["ceiling"]["value"] == "top1" and meta["rank"]["target_percentile"] == 0.01
     T1 = meta["threshold"]["mean"]
 
-    # ranking settings: optimize for top 20%, status-only injuries
-    from ranker import settings
-    settings.save(data, {"ceiling": "top20", "injuries": "status"})
-    prev_calls = []
-    import ranker.build as B
-    orig = B.previous_list
-    B.previous_list = lambda *a: prev_calls.append(orig(*a)) or prev_calls[-1]
-    try:
-        run(from_snapshot=snap, out_root=out, now=now, priors=small_priors(), slates=["main"], data_dir=data)
-    finally:
-        B.previous_list = orig
-    assert prev_calls == [None]                     # last list was built under other settings: not reused
-    meta = json.loads((d / "meta.json").read_text())
-    players = json.loads((d / "players.json").read_text())
-    assert meta["settings"]["ceiling"]["value"] == "top20" and "stacking" not in meta["settings"]
-    assert meta["rank"]["target_percentile"] == 0.2 and meta["rank"]["correlated"] is False
-    assert meta["threshold"]["mean"] == pytest.approx(T1, rel=0.1)     # published cutoff stays top 1%
-    assert all(p["p_play"] == pytest.approx(0.75) for p in players if p["injury_status"] == "Q")
+    # other settings combinations (ranker.variants), for the first two projection settings
+    from ranker import variants
+    jobs = variants.jobs_for(out, now.timestamp())
+    jobs = [j for j in jobs if j["dir"].endswith("main")][:2]
+    assert jobs[0]["group"] == {"volatility": "half", "injuries": "fp"} and len(jobs[0]["ceilings"]) == 3
+    assert jobs[1]["group"]["injuries"] == "status" or jobs[1]["group"]["volatility"] != "half"
+    for j in jobs:
+        variants.run_group({**j, "priors": small_priors()})
+    idx = json.loads((d / "variants.json").read_text())
+    assert idx["build"] == meta["built_utc"] and idx["total"] == 24 and len(idx["done"]) == 1 + 3 + 4
+    ids = {p["id"] for p in players}
+    for k, info in idx["done"].items():
+        if k == variants.DEFAULT_KEY:
+            continue
+        rows = json.loads((d / info["file"]).read_text())
+        assert {r["id"] for r in rows} == ids and sorted(r["pre_rank"] for r in rows) == list(range(1, len(ids) + 1))
+    top20 = {r["id"]: r for r in json.loads((d / "variants" / "top20.half.fp.json").read_text())}
+    assert all(top20[p["id"]]["mean"] == pytest.approx(p["mean"], abs=0.01) for p in players)   # same sims
+    g = jobs[1]["group"]
+    tag = f"{g['volatility']}.{g['injuries']}"
+    S_, N_ = meta["files"]["sims"]["shape"]
+    assert read_bin(d / "variants" / f"sims-{tag}.bin", (S_, N_)).shape == (S_, N_)
+    assert read_bin(d / "variants" / f"thr-{tag}.bin", (S_,)).mean() == pytest.approx(meta["threshold"]["mean"], rel=0.15)
+    if g["injuries"] == "status":
+        vrows = json.loads((d / "variants" / f"top1.{tag}.json").read_text())
+        q = {p["id"] for p in players if p["injury_status"] == "Q"}
+        assert all(r["p_play"] == pytest.approx(0.75) for r in vrows if r["id"] in q)
+    # a new build resets the index and keeps the old lists as starting points; a stale run writes nothing
+    run(from_snapshot=snap, out_root=out, now=now, priors=small_priors(), slates=["main"], data_dir=data)
+    assert (d / "variants_prev" / "top20.half.fp.json").exists() and not (d / "variants").exists()
+    assert variants.run_group({**jobs[0], "priors": small_priors()}) == []
+    assert not (d / "variants").exists()
 
     # after primetime locks, a rebuild leaves it alone
     later = datetime(2026, 12, 11, 2, tzinfo=timezone.utc)

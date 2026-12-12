@@ -147,7 +147,7 @@ def load_snapshot(snap_dir: Path) -> tuple[dict, dict]:
 
 
 def ingest(season: int | None = None, week: int | None = None, from_snapshot: Path | None = None,
-           priors: dict | None = None):
+           priors: dict | None = None, write: bool = True):
     priors = priors or load_priors()
     if from_snapshot is None:
         client = FPClient.from_env()
@@ -186,8 +186,9 @@ def ingest(season: int | None = None, week: int | None = None, from_snapshot: Pa
     meta["market"] = mk
     meta["snapshot"] = str(snap)
     meta["fetched_utc"] = manifest.get("fetched_utc")
-    table.to_csv(snap / "normalized_players.csv")
-    (snap / "normalized_meta.json").write_text(json.dumps(meta, indent=1, default=str))
+    if write:
+        table.to_csv(snap / "normalized_players.csv")
+        (snap / "normalized_meta.json").write_text(json.dumps(meta, indent=1, default=str))
     return table, meta, snap
 
 
