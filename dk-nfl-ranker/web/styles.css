@@ -74,6 +74,9 @@ footer { padding: 12px 8px 40px; color: var(--dim); font-size: 12px; }
 #rebuild button { flex: none; }
 #rebuild button:disabled { opacity: .5; }
 #rebuildMsg.bad { color: var(--bad); }
+#info h3 { font-size: 13px; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; margin: 14px 12px 6px; }
+ul.info { margin: 0 12px; padding-left: 18px; font-size: 13px; line-height: 1.5; }
+#info .bar { padding-left: 12px; }
 #settings { margin: 2px 12px 6px; }
 #settings summary { cursor: pointer; padding: 4px 0; }
 .setform { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; margin: 6px 0; font-size: 13px; }

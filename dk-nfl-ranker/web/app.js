@@ -453,6 +453,8 @@ function footText() {
   return parts.join(' · ');
 }
 
+function fmtWhen(ts) { return new Date(ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }); }
+// Top of the page: only problems that change what you do (locked, stale data).
 function renderBanners() {
   const b = $('#banners'); b.innerHTML = '';
   const m = st.meta, now = Date.now() / 1000;
@@ -461,20 +463,43 @@ function renderBanners() {
     const w = (m.freshness_warnings || []).slice(-1)[0];
     b.appendChild(el('div', 'b-bad', 'Stale data: ' + esc(w ? w.message : 'last refresh failed')));
   }
-  const ageH = (Date.now() - Date.parse(m.built_utc)) / 3.6e6;
-  if (!m.stale && ageH > 48 && !(m.slate.lock_ts && now >= m.slate.lock_ts)) b.appendChild(el('div', 'b-warn', `Last build ${Math.round(ageH)} h ago.`));
-  if (!m.contest.verified) b.appendChild(el('div', 'b-warn', 'Contest settings not verified against the DK contest page.'));
+  renderUpdated();
+  renderInfo();
+}
+function renderUpdated() {
+  if (rb.running || !st.meta) return;
+  const m = $('#rebuildMsg');
+  m.textContent = 'Updated ' + rbAgo(st.meta.built_utc);
+  m.className = rb.lastFailed ? 'bad' : '';
+  if (rb.lastFailed) m.textContent += ' (last rebuild failed)';
+}
+// Info tab: everything else.
+function renderInfo() {
+  const m = st.meta, ul = $('#infoStatus'), now = Date.now() / 1000;
+  if (!m || !ul) return;
+  const rows = [`Rankings built ${new Date(m.built_utc).toLocaleString()}`];
+  if (m.slate.lock_ts) rows.push((now < m.slate.lock_ts ? 'Locks ' : 'Locked ') + fmtWhen(m.slate.lock_ts));
+  const s = rb.status;
+  if (s && s.last && s.last.started_utc) rows.push(s.last.ok ? `Last rebuild OK, ${rbAgo(s.last.started_utc)}`
+    : `Last rebuild failed (code ${s.last.rc}), ${rbAgo(s.last.started_utc)}; previous rankings kept`);
+  if (s && s.cooldown_s > 0) rows.push(`Rebuild available again in ${Math.ceil(s.cooldown_s / 60)} min`);
+  if (s && s.bp) rows.push(`BettingPros: ${s.bp.used_24h}/${s.bp.limit} calls in 24 h (a fetch is about 36; lines under 90 min old are reused)`);
+  const mk = m.market || {};
+  if (mk.lines_fetched_utc) rows.push(`Betting lines from ${rbAgo(mk.lines_fetched_utc)}` + (mk.lines_reused ? ` (reused: ${mk.lines_reused})` : ''));
   const sc = m.scorecard;
   if (sc && sc.held_out && sc.held_out[sc.published]) {
     const ho = sc.held_out, pub = ho[sc.published];
     const others = Object.keys(ho).filter((k) => k !== sc.published && k !== 'previous')
-      .map((k) => `${esc(k)} order ${ho[k].p_top1.toFixed(2)}%`).join(', ');
+      .map((k) => `${k} order ${ho[k].p_top1.toFixed(2)}%`).join(', ');
     const tgt = +(100 * ((m.rank && m.rank.target_percentile) || 0.01)).toFixed(0);
     const qb1 = pub.rosters && pub.rosters.QB ? Math.round(100 * (pub.rosters.QB['1'] || 0)) : null;
-    b.appendChild(el('div', 'b-info', `Draft test on held-out drafts (${m.rank && m.rank.correlated ? 'with' : 'no'} stacking): this list reaches the top ${tgt}% in ${pub.p_top1.toFixed(2)}% of drafts (${others}).`
-      + (qb1 != null ? ` One QB on ${qb1}% of its rosters.` : '')));
+    rows.push(`Draft test (held-out drafts): top ${tgt}% in ${pub.p_top1.toFixed(2)}% of drafts (${others})`
+      + (qb1 != null ? `; one QB on ${qb1}% of rosters` : ''));
   }
-  if (m.slate.lock_ts && now < m.slate.lock_ts) b.appendChild(el('div', 'b-info', `Locks ${new Date(m.slate.lock_ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`));
+  if (!m.contest.verified) rows.push('Contest settings not verified against the DK contest page');
+  for (const w of (m.warnings || []).filter((w) => !/not verified/.test(w))) rows.push(w);
+  ul.innerHTML = '';
+  for (const r of rows) ul.appendChild(el('li', '', esc(r)));
 }
 
 // ------------------------------------------------------------------ loading
@@ -563,7 +588,8 @@ function fillSlates(keep) {
 // ------------------------------------------------------------------ rebuild button
 // Backend: ranker/trigger.py behind nginx at /api/. Without it (static preview) the button stays hidden.
 const API = (window.DK_API_BASE || 'api/').replace(/\/?$/, '/');
-const rb = { timer: null, sawRunning: false, startedAt: null };
+const rb = { timer: null, sawRunning: false, startedAt: null, status: null, running: false, lastFailed: false };
+setInterval(() => { renderUpdated(); }, 60000);
 async function apiStatus() {
   const r = await fetch(API + 'status', { cache: 'no-store' });
   if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) throw new Error('no rebuild service');
@@ -572,7 +598,7 @@ async function apiStatus() {
 async function rebuildInit() {
   let s;
   try { s = await apiStatus(); } catch (e) { return; }
-  $('#rebuild').hidden = false;
+  $('#rebuildBtn').hidden = false;
   $('#rebuildBtn').onclick = rebuildClick;
   rbShow(s);
   if (s.running) rbPoll(true);
@@ -580,19 +606,18 @@ async function rebuildInit() {
 function rbAgo(iso) { const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 1 ? 'just now' : m < 120 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; }
 function rbShow(s) {
   const b = $('#rebuildBtn'), m = $('#rebuildMsg');
+  rb.status = s.running ? rb.status : s;
+  rb.running = !!s.running;
+  rb.lastFailed = !!(s.last && s.last.ok === false);
   b.disabled = s.running || s.cooldown_s > 0;
-  m.className = '';
   if (s.running) {
     const t0 = rb.startedAt || (s.started_utc && Date.parse(s.started_utc)) || Date.now();
-    m.textContent = `Building... ${Math.max(0, Math.round((Date.now() - t0) / 1000))} s (about 5-8 min)`;
+    m.textContent = `Building... ${Math.max(0, Math.round((Date.now() - t0) / 1000))} s`;
+    m.className = '';
     return;
   }
-  const last = s.last && s.last.started_utc
-    ? (s.last.ok ? `Last rebuild OK, ${rbAgo(s.last.started_utc)}.` : `Last rebuild failed (code ${s.last.rc}), ${rbAgo(s.last.started_utc)}. Previous rankings kept.`)
-    : '';
-  if (s.last && s.last.ok === false) m.className = 'bad';
-  const bp = s.bp ? ` BettingPros: ${s.bp.used_24h}/${s.bp.limit} calls in 24 h (a fetch is about 35; lines under 90 min old are reused).` : '';
-  m.textContent = last + (s.cooldown_s > 0 ? ` Available again in ${Math.ceil(s.cooldown_s / 60)} min.` : '') + bp;
+  renderUpdated();
+  renderInfo();
   if (s.cooldown_s > 0 && !rb.timer) rb.timer = setTimeout(async () => { rb.timer = null; try { rbShow(await apiStatus()); } catch (e) { /* ignore */ } }, Math.min(60, s.cooldown_s + 1) * 1000);
 }
 function rbPoll(running) {
@@ -617,7 +642,7 @@ async function reloadData() {
   } catch (e) { showErr(e); }
 }
 async function rebuildClick() {
-  if (!confirm('Rebuild rankings now from fresh FantasyPros data? Takes about 90 seconds. Your draft state is kept.')) return;
+  if (!confirm('Rebuild rankings now from fresh data? Takes about 5-8 minutes. Your draft state is kept.')) return;
   const b = $('#rebuildBtn'), m = $('#rebuildMsg');
   b.disabled = true;
   let r, body = {};
@@ -695,9 +720,6 @@ async function saveSettings() {
 }
 function renderSettings() {
   const cur = st.meta && st.meta.settings;
-  $('#stackHint').textContent = st.meta && st.meta.rank && st.meta.rank.correlated
-    ? 'This build counts stacking; the Live draft tab adjusts for the roster you have.'
-    : 'Stacking is not counted here; the Live draft tab adds it for the roster you have.';
   $('#setActive').textContent = cur ? Object.keys(cur).map((k) => cur[k].label).join(' / ') : 'defaults';
   if (!sets.saved || !cur) return;
   const differs = Object.keys(sets.saved).some((k) => cur[k] && cur[k].value !== sets.saved[k]);
