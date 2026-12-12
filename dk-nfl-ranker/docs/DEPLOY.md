@@ -178,7 +178,7 @@ Schedule (US Eastern, DST handled): Wed 18:00, Thu 16:00, Fri 20:00, Sun 09:00, 
 
 ## 9. Rebuild button
 
-The **Rebuild now** button sits under the banners. It fetches fresh FantasyPros data and rebuilds every slate that hasn't locked, which takes about 90 seconds.
+The **Rebuild now** button sits under the banners. It fetches fresh FantasyPros data (and BettingPros lines, within the daily call budget) and rebuilds every slate that hasn't locked, which takes about 5-8 minutes.
 - While a build runs, the page shows its progress. When the build finishes, the page reloads the new rankings and keeps your draft state.
 - **Limits:**
   - one build at a time (a scheduled build blocks it too);

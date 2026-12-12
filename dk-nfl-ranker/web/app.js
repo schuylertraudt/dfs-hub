@@ -584,14 +584,15 @@ function rbShow(s) {
   m.className = '';
   if (s.running) {
     const t0 = rb.startedAt || (s.started_utc && Date.parse(s.started_utc)) || Date.now();
-    m.textContent = `Building... ${Math.max(0, Math.round((Date.now() - t0) / 1000))} s (about 90 s)`;
+    m.textContent = `Building... ${Math.max(0, Math.round((Date.now() - t0) / 1000))} s (about 5-8 min)`;
     return;
   }
   const last = s.last && s.last.started_utc
     ? (s.last.ok ? `Last rebuild OK, ${rbAgo(s.last.started_utc)}.` : `Last rebuild failed (code ${s.last.rc}), ${rbAgo(s.last.started_utc)}. Previous rankings kept.`)
     : '';
   if (s.last && s.last.ok === false) m.className = 'bad';
-  m.textContent = last + (s.cooldown_s > 0 ? ` Available again in ${Math.ceil(s.cooldown_s / 60)} min.` : '');
+  const bp = s.bp ? ` BettingPros: ${s.bp.used_24h}/${s.bp.limit} calls in 24 h (a fetch is about 35; lines under 90 min old are reused).` : '';
+  m.textContent = last + (s.cooldown_s > 0 ? ` Available again in ${Math.ceil(s.cooldown_s / 60)} min.` : '') + bp;
   if (s.cooldown_s > 0 && !rb.timer) rb.timer = setTimeout(async () => { rb.timer = null; try { rbShow(await apiStatus()); } catch (e) { /* ignore */ } }, Math.min(60, s.cooldown_s + 1) * 1000);
 }
 function rbPoll(running) {
@@ -655,7 +656,7 @@ function renderAdp() {
   $('#adpMsg').className = 'd';
 }
 // Ranking settings (data/settings.json via the trigger service); applied at the next build.
-const SET_LABELS = { ceiling: 'Optimize for', volatility: 'Volatility (expert disagreement)', stacking: 'Stacking in pre-rank', injuries: 'Injuries' };
+const SET_LABELS = { ceiling: 'Optimize for', volatility: 'Volatility (expert disagreement)', injuries: 'Injuries' };
 const sets = { schema: null, saved: null };
 async function settingsInit() {
   let body;

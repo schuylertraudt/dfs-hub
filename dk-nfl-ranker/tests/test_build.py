@@ -226,9 +226,9 @@ def test_end_to_end_build(fx, tmp_path):
     assert meta["settings"]["ceiling"]["value"] == "top1" and meta["rank"]["target_percentile"] == 0.01
     T1 = meta["threshold"]["mean"]
 
-    # ranking settings: optimize for top 20%, stacking on, status-only injuries
+    # ranking settings: optimize for top 20%, status-only injuries
     from ranker import settings
-    settings.save(data, {"ceiling": "top20", "stacking": "on", "injuries": "status"})
+    settings.save(data, {"ceiling": "top20", "injuries": "status"})
     prev_calls = []
     import ranker.build as B
     orig = B.previous_list
@@ -240,8 +240,8 @@ def test_end_to_end_build(fx, tmp_path):
     assert prev_calls == [None]                     # last list was built under other settings: not reused
     meta = json.loads((d / "meta.json").read_text())
     players = json.loads((d / "players.json").read_text())
-    assert meta["settings"]["ceiling"]["value"] == "top20" and meta["settings"]["stacking"]["value"] == "on"
-    assert meta["rank"]["target_percentile"] == 0.2 and meta["rank"]["correlated"] is True
+    assert meta["settings"]["ceiling"]["value"] == "top20" and "stacking" not in meta["settings"]
+    assert meta["rank"]["target_percentile"] == 0.2 and meta["rank"]["correlated"] is False
     assert meta["threshold"]["mean"] == pytest.approx(T1, rel=0.1)     # published cutoff stays top 1%
     assert all(p["p_play"] == pytest.approx(0.75) for p in players if p["injury_status"] == "Q")
 

@@ -100,6 +100,9 @@ market:
   weight: 0.6            # share of each covered stat taken from the market (rest FantasyPros)
   td_vig: 0.15           # anytime-TD odds without a fair probability: implied probability x (1 - this)
   scale_clamp: [0.75, 1.4]   # per-stat scale of market numbers to FP's level (lines ~ medians, FP ~ means)
+  bp_daily_limit: 100    # BettingPros calls allowed per rolling 24 h (the key's limit)
+  bp_reserve: 5          # held back from builds
+  bp_min_refresh_min: 90 # reuse this week's last fetched lines if they are newer than this
 
 # --- Simulation / field (Phases 3-4) -----------------------------------------
 sim:

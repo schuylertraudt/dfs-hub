@@ -8,3 +8,6 @@ __pycache__/
 data/schedule_state.*
 logs/
 data/trigger_state.*
+data/bp_calls.*
+data/settings.json*
+data/adp/

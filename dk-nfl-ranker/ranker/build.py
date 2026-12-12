@@ -56,7 +56,8 @@ def previous_list(out_root: Path | None, name: str, pool: pd.DataFrame, settings
     except ValueError:
         return None
     if settings is not None:
-        old = {k: v.get("value") for k, v in (meta.get("settings") or {}).items()} or settings_mod.defaults()
+        old = {k: v.get("value") for k, v in (meta.get("settings") or {}).items()
+               if k not in settings_mod.RETIRED} or settings_mod.defaults()
         if old != settings:
             return None
     loc = {int(i): k for k, i in enumerate(pool.index)}

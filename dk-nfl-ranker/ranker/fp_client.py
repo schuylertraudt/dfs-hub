@@ -54,6 +54,8 @@ class FPClient:
     min_interval_s: float = 1.1
     session: requests.Session = field(default_factory=requests.Session)
     base_url: str = BASE_URL
+    retry_statuses: tuple = (429, 500, 502, 503, 504)
+    on_request: Any = None          # called before every HTTP attempt (BettingPros call budget)
     _last: float = 0.0
 
     @classmethod
@@ -73,6 +75,8 @@ class FPClient:
             wait = self.min_interval_s - (time.monotonic() - self._last)
             if wait > 0:
                 time.sleep(wait)
+            if self.on_request is not None:
+                self.on_request(path)
             t0 = time.monotonic()
             self._last = t0
             try:
@@ -83,7 +87,7 @@ class FPClient:
                 continue
             elapsed = round(time.monotonic() - t0, 3)
             hdrs = {k: v for k, v in resp.headers.items() if RATE_HEADER_RE.search(k)}
-            if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
+            if resp.status_code in self.retry_statuses and attempt < self.max_retries:
                 ra = resp.headers.get("Retry-After")
                 time.sleep(float(ra) if ra and ra.isdigit() else 2 * 2 ** attempt)
                 last_err = f"HTTP {resp.status_code}"

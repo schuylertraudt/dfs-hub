@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import ROOT, load_priors
-from .bp_client import BPClient, BPError, fetch_bp
+from .bp_client import BPClient, BPError, Budget, fetch_bp
 from .fp_client import FPClient, FPError
 from .market import apply_market, game_lines
 from .normalize import IngestError, build_player_table
@@ -72,6 +73,68 @@ def fetch_snapshot(client: FPClient, season: int, week: int, snap_dir: Path, ext
     return snap_dir
 
 
+BP_FILES = ("bp_events.json", "bp_offers.json")
+BP_DEFAULT_CALLS = 40          # assumed cost of a fetch when no earlier one this week says otherwise
+
+
+def _ts(iso: str | None) -> float | None:
+    try:
+        return datetime.fromisoformat(iso).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def latest_bp(week_dir: Path, exclude: Path | None = None) -> tuple[Path, float, int | None] | None:
+    """Newest snapshot of this week holding BettingPros lines: (dir, fetched ts, calls that fetch made)."""
+    best = None
+    for d in Path(week_dir).iterdir() if Path(week_dir).is_dir() else []:
+        if d == exclude or not (d / "bp_offers.json").exists():
+            continue
+        try:
+            ts = _ts(json.loads((d / "bp_offers.json").read_text()).get("fetched_utc"))
+            bp = json.loads((d / "manifest.json").read_text()).get("bettingpros") or {}
+        except (OSError, ValueError):
+            continue
+        calls = bp.get("calls") if not bp.get("reused_from") else None
+        # newest lines; between copies of the same fetch, the snapshot that made it
+        if ts is not None and (best is None or (ts, calls is not None) > (best[1], best[2] is not None)):
+            best = (d, ts, calls)
+    return best
+
+
+def refresh_bp(season: int, week: int, snap: Path, cfg: dict, data_dir: Path | None = None,
+               clock=None, client_fn=None) -> dict:
+    """BettingPros lines for this snapshot, within the daily call budget. Fetches when the last
+    fetch of the week is older than bp_min_refresh_min and the budget covers a full fetch;
+    otherwise (or when the fetch fails) copies the last fetched lines into the snapshot.
+    Returns the manifest entry."""
+    clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
+    now = clock()
+    budget = Budget(Path(data_dir or ROOT / "data") / "bp_calls.json", int(cfg.get("bp_daily_limit", 100)),
+                    int(cfg.get("bp_reserve", 5)), now=clock)
+    prev = latest_bp(snap.parent, exclude=snap)
+
+    def reuse(reason: str) -> dict:
+        if prev is None:
+            return {"error": reason, "budget": budget.status()}
+        for f in BP_FILES:
+            if (prev[0] / f).exists():
+                shutil.copy2(prev[0] / f, snap / f)
+        return {"reused_from": prev[0].name, "fetched_utc": datetime.fromtimestamp(prev[1], timezone.utc).isoformat(),
+                "reason": reason, "budget": budget.status()}
+
+    if prev is not None and now - prev[1] < float(cfg.get("bp_min_refresh_min", 90)) * 60:
+        return reuse(f"lines fetched {int((now - prev[1]) / 60)} min ago")
+    need = int(prev[2] or BP_DEFAULT_CALLS) if prev else BP_DEFAULT_CALLS
+    if budget.remaining() < need:
+        return reuse(f"daily call budget: {max(budget.remaining(), 0)} calls left, a fetch takes about {need}")
+    try:
+        bp = fetch_bp((client_fn or BPClient.from_env)(budget=budget), season, week, snap, now)
+    except BPError as e:
+        return reuse(f"fetch failed: {e}")
+    return {**bp, "budget": budget.status()}
+
+
 def load_snapshot(snap_dir: Path) -> tuple[dict, dict]:
     """Return ({tag: body}, manifest)."""
     manifest = json.loads((snap_dir / "manifest.json").read_text())
@@ -96,10 +159,7 @@ def ingest(season: int | None = None, week: int | None = None, from_snapshot: Pa
         snap = ROOT / "data" / "raw" / f"{season}-w{week:02d}" / ts
         fetch_snapshot(client, season, week, snap, {"week_resolution": info})
         # betting markets are optional: without them the build runs on FantasyPros alone
-        try:
-            bp = fetch_bp(BPClient.from_env(), season, week, snap)
-        except BPError as e:
-            bp = {"error": str(e)}
+        bp = refresh_bp(season, week, snap, priors.get("market", {}))
         m = json.loads((snap / "manifest.json").read_text())
         m["bettingpros"] = bp
         (snap / "manifest.json").write_text(json.dumps(m, indent=1))
@@ -108,9 +168,18 @@ def ingest(season: int | None = None, week: int | None = None, from_snapshot: Pa
     bodies, manifest = load_snapshot(snap)
     table, meta = build_player_table(bodies, manifest["season"], manifest["week"], priors)
     table, mk = apply_market(table, bodies.get("bp_offers"), priors.get("market", {}))
-    bp_err = (manifest.get("bettingpros") or {}).get("error")
+    bpm = manifest.get("bettingpros") or {}
+    bp_err = bpm.get("error")
     if bp_err:
         mk["reason"] = f"BettingPros fetch failed: {bp_err}"
+    fetched = _ts(bpm.get("fetched_utc"))
+    mk["lines_fetched_utc"] = bpm.get("fetched_utc")
+    mk["lines_reused"] = bpm.get("reason") if bpm.get("reused_from") else None
+    mk["bp_budget"] = bpm.get("budget")
+    built = _ts(manifest.get("fetched_utc"))
+    if mk["used"] and fetched and built and built - fetched > 12 * 3600:
+        meta["warnings"].append(f"betting lines are {(built - fetched) / 3600:.0f} h old "
+                                f"({bpm.get('reason') or 'reused'})")
     if not mk["used"]:
         meta["warnings"].append(f"betting markets not used ({mk['reason']}); projections are FantasyPros + ECR only")
     mk["games"] = game_lines(bodies.get("bp_offers"), bodies.get("bp_events"))

@@ -35,7 +35,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import dk_adp, settings
-from .config import ROOT
+from .bp_client import Budget
+from .config import ROOT, load_priors
 
 COOLDOWN_S = 600
 
@@ -87,7 +88,12 @@ class Trigger:
                 last = {"rc": rec.get("last_rc"), "ok": rec.get("ok"), "started_utc": rec.get("last_utc")}
         except (OSError, ValueError):
             pass
-        return {"running": running, "cooldown_s": int(round(cooldown)), "last": last,
+        try:
+            lim = int(load_priors().get("market", {}).get("bp_daily_limit", 100))
+        except Exception:                      # status must answer even with a broken priors file
+            lim = 100
+        bp = Budget(self.data_dir / "bp_calls.json", lim).status()
+        return {"running": running, "cooldown_s": int(round(cooldown)), "last": last, "bp": bp,
                 "started_utc": (datetime.fromtimestamp(self.last_trigger, timezone.utc).isoformat()
                                 if self.last_trigger else None)}
 

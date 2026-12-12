@@ -127,7 +127,7 @@ def test_settings_endpoint(svc):
     assert post(b"{nope", {"X-DKR": "settings"})[0] == 400
     assert post(json.dumps({"ceiling": "top3"}).encode(), {"X-DKR": "settings"})[0] == 400
     code, body = post(good, {"X-DKR": "settings"})
-    assert code == 200 and body["settings"]["ceiling"] == "top5" and body["settings"]["stacking"] == "off"
+    assert code == 200 and body["settings"]["ceiling"] == "top5" and "stacking" not in body["settings"]
     assert json.loads((tmp / "settings.json").read_text())["volatility"] == "full"
     assert call(url + "/api/settings")[1]["settings"]["ceiling"] == "top5"
     assert not trig.running()

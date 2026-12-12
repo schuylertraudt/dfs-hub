@@ -42,6 +42,15 @@ Approved Phase 0 decisions, as implemented (values in `ranker/priors.yaml`):
 - `ranker/market.py`: de-vigged over/under probability -> market mean per stat (Poisson for TDs, INTs, receptions; line + z x cv x line for yardage and attempts; anytime TD -> expected TDs = -ln(1 - p), split rush/rec by FP's split). Each stat is scaled to FP's level (median FP / market ratio) so the market moves players relative to each other. Blended stat = 0.4 FP + 0.6 market (`market.weight`). Uncovered players keep FP.
 - The DK mean is then pulled toward the mean the player's positional ECR rank implies (the k-th best projection for the player ranked k-th): `projection.ecr_blend` 0.25 with props, `ecr_blend_no_market` 0.4 without. Projected yardage is scaled with it so bonuses stay consistent.
 
+## BettingPros call budget
+The BettingPros key allows 100 calls a day. One full fetch takes about 35 calls: 1 for events, then pages of 20 offers for passing (5), rushing/receiving (24), anytime TD (1) and game lines (3).
+- **Only markets that score.** Completions, pass attempts and rush attempts score no DK points and are not fetched.
+- **Only open games.** Games already started or final are left out of the offer requests.
+- **Reuse.** If this week's last fetched lines are under 90 minutes old (`market.bp_min_refresh_min`), the build copies them into the new snapshot instead of fetching.
+- **Budget.** Every HTTP attempt is logged to `data/bp_calls.json`. A fetch starts only if the rolling 24-hour count leaves room for a full fetch, sized by the last fetch's call count, with 5 calls held back (`bp_daily_limit`, `bp_reserve`). A fetch that hits the limit or fails part-way stops, and the build reuses the last fetched lines. A 429 is not retried.
+- **Visibility.** The build warns when the lines it used are over 12 h old. The rebuild bar shows calls used in the last 24 h.
+- **Schedule cost.** The five scheduled builds cost about 35 calls each. Sunday's two builds use about 70, which leaves room for one manual rebuild with fresh lines; later ones reuse lines.
+
 ## DraftKings ADP (optional, recommended)
 DK's contest page offers a pre-draft rankings CSV (ID, Name, Position, ADP, Team). Download it and press **Upload DK ADP** on the site's pre-rank tab. The upload is saved for the slate shown (`data/adp/<slate>.csv`, via `POST /api/adp?slate=...`). Then press **Rebuild now**.
 - **Field model.** The simulated field drafts from DK's ADP. Players without an ADP come after every player with one, in model order. This replaces the ECR-based model ADP, which put Higgins at 63 (DK: 28) and Corum at 15 (DK: 32). The projection-order field model drops to half weight.
@@ -55,7 +64,6 @@ The pre-rank tab has a **Ranking settings** panel. Saving writes `data/settings.
 |---|---|---|
 | Optimize for | top 1% (default), 5%, 20%, 50% | The finish the list optimizer targets (`autopick.target_percentile`). Top 1% rewards ceiling most. Top 50% is close to ranking by projection. The published cutoff and the live tab stay at the contest's top 1%. |
 | Volatility (expert disagreement) | off, half (default), full | How much a RB/WR/TE's ECR rank spread widens his range: shrink 0 / 0.5 / 1.0, clamp [0.85, 1.25] or [0.75, 1.5] for full. QB volatility from rushing share applies in all three. |
-| Stacking in pre-rank | off (default), on | Whether pre-rank sims carry same-game correlation (`autopick.correlated`). The live tab always counts it. |
 | Injuries | FantasyPros (default), status only | Questionable players: FP's play probability, or a fixed 0.75 (`injury.use_api_probability`). |
 
 A previous list built under different settings is not used as a starting point or baseline, so the keep-previous rule does not hold the old order against the change. The banner and `meta.settings` show the settings a build used.

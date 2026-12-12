@@ -4,8 +4,6 @@
                 top1 rewards ceiling most; top50 is close to plain projected points.
     volatility  how much expert disagreement (ECR spread) widens a RB/WR/TE's outcome range:
                 off, half (default), full. QB volatility from rushing share is kept in all three.
-    stacking    whether same-game correlation counts in the pre-rank (off by default; the live
-                draft tab always counts it).
     injuries    fp: FantasyPros' play probability for questionable players (default);
                 status: a fixed probability by designation (Q 0.75), ignoring FP's number.
 
@@ -24,7 +22,6 @@ SCHEMA: dict[str, dict] = {
         "top1": "Top 1% (max ceiling)", "top5": "Top 5%", "top20": "Top 20%", "top50": "Top 50% (projection)"}},
     "volatility": {"default": "half", "options": {
         "off": "Off", "half": "Half (default)", "full": "Full"}},
-    "stacking": {"default": "off", "options": {"off": "Off", "on": "On"}},
     "injuries": {"default": "fp", "options": {
         "fp": "FantasyPros play probability", "status": "By status only (Q = 75%)"}},
 }
@@ -41,9 +38,13 @@ def defaults() -> dict:
     return {k: v["default"] for k, v in SCHEMA.items()}
 
 
+RETIRED = {"stacking"}     # settings that no longer exist; ignored in saved files and requests
+
+
 def validate(raw) -> dict:
     if not isinstance(raw, dict):
         raise SettingsError("settings must be a JSON object")
+    raw = {k: v for k, v in raw.items() if k not in RETIRED}
     unknown = set(raw) - set(SCHEMA)
     if unknown:
         raise SettingsError(f"unknown setting(s): {', '.join(sorted(unknown))}")
@@ -77,7 +78,6 @@ def apply(priors: dict, s: dict) -> dict:
     """Copy of priors with the settings applied."""
     p = copy.deepcopy(priors)
     p["autopick"]["target_percentile"] = TARGET[s["ceiling"]]
-    p["autopick"]["correlated"] = s["stacking"] == "on"
     shrink, clamp = VOLATILITY[s["volatility"]]
     p["cv_scale"]["shrink"] = shrink
     p["cv_scale"]["clamp"] = clamp          # shrink 0 leaves RB/WR/TE at 1; QBs keep rush-share scaling
