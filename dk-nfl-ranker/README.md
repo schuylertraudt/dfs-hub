@@ -48,6 +48,18 @@ DK's contest page offers a pre-draft rankings CSV (ID, Name, Position, ADP, Team
 - **Upload file.** The build writes `dk_rankings.csv`, which is DK's file reordered by pre_rank. Download it from the **DK rankings CSV** link and upload it to DK yourself. Nothing in this project contacts DraftKings.
 - **Matching.** Players are matched by name and position, then by last name, team and position. The build ignores a file, with a warning, if it was uploaded more than 6.5 days before the slate locks or if under 80% of its ranked players match the slate.
 
+## Ranking settings
+The pre-rank tab has a **Ranking settings** panel. Saving writes `data/settings.json` (via `POST /api/settings`). The new settings apply to every slate at the next build. `ranker/settings.py` maps them onto `priors.yaml`.
+
+| Setting | Options | Effect |
+|---|---|---|
+| Optimize for | top 1% (default), 5%, 20%, 50% | The finish the list optimizer targets (`autopick.target_percentile`). Top 1% rewards ceiling most. Top 50% is close to ranking by projection. The published cutoff and the live tab stay at the contest's top 1%. |
+| Volatility (expert disagreement) | off, half (default), full | How much a RB/WR/TE's ECR rank spread widens his range: shrink 0 / 0.5 / 1.0, clamp [0.85, 1.25] or [0.75, 1.5] for full. QB volatility from rushing share applies in all three. |
+| Stacking in pre-rank | off (default), on | Whether pre-rank sims carry same-game correlation (`autopick.correlated`). The live tab always counts it. |
+| Injuries | FantasyPros (default), status only | Questionable players: FP's play probability, or a fixed 0.75 (`injury.use_api_probability`). |
+
+A previous list built under different settings is not used as a starting point or baseline, so the keep-previous rule does not hold the old order against the change. The banner and `meta.settings` show the settings a build used.
+
 ## Phase 4: pre-rank (autopick list) and export
 `python -m ranker.build [--from-snapshot DIR] [--slate main]` builds and publishes every slate of the contest to `out/`.
 

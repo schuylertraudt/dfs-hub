@@ -223,6 +223,27 @@ def test_end_to_end_build(fx, tmp_path):
     meta = json.loads((d / "meta.json").read_text())
     assert meta["dk_adp"] is None and any("DK ADP file was uploaded before" in w for w in meta["warnings"])
     assert not (d / "dk_rankings.csv").exists()
+    assert meta["settings"]["ceiling"]["value"] == "top1" and meta["rank"]["target_percentile"] == 0.01
+    T1 = meta["threshold"]["mean"]
+
+    # ranking settings: optimize for top 20%, stacking on, status-only injuries
+    from ranker import settings
+    settings.save(data, {"ceiling": "top20", "stacking": "on", "injuries": "status"})
+    prev_calls = []
+    import ranker.build as B
+    orig = B.previous_list
+    B.previous_list = lambda *a: prev_calls.append(orig(*a)) or prev_calls[-1]
+    try:
+        run(from_snapshot=snap, out_root=out, now=now, priors=small_priors(), slates=["main"], data_dir=data)
+    finally:
+        B.previous_list = orig
+    assert prev_calls == [None]                     # last list was built under other settings: not reused
+    meta = json.loads((d / "meta.json").read_text())
+    players = json.loads((d / "players.json").read_text())
+    assert meta["settings"]["ceiling"]["value"] == "top20" and meta["settings"]["stacking"]["value"] == "on"
+    assert meta["rank"]["target_percentile"] == 0.2 and meta["rank"]["correlated"] is True
+    assert meta["threshold"]["mean"] == pytest.approx(T1, rel=0.1)     # published cutoff stays top 1%
+    assert all(p["p_play"] == pytest.approx(0.75) for p in players if p["injury_status"] == "Q")
 
     # after primetime locks, a rebuild leaves it alone
     later = datetime(2026, 12, 11, 2, tzinfo=timezone.utc)

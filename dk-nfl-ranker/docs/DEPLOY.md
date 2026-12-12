@@ -184,8 +184,8 @@ The **Rebuild now** button sits under the banners. It fetches fresh FantasyPros 
   - one build at a time (a scheduled build blocks it too);
   - 10 minutes between button presses;
   - no parameters: it only runs `ranker.schedule --force`.
-- **Backend:** `ranker/trigger.py`, run by systemd as `dkr` and listening on 127.0.0.1:8099. nginx exposes it behind the same password at `/api/status` (GET) and `/api/rebuild` (POST).
-- **Cross-site protection:** POST requires an `X-DKR: rebuild` header and a same-site Origin, so another website can't reuse your saved password.
+- **Backend:** `ranker/trigger.py`, run by systemd as `dkr` and listening on 127.0.0.1:8099. nginx exposes it behind the same password at `/api/status` (GET), `/api/rebuild` (POST), `/api/adp` (POST, DK ADP upload) and `/api/settings` (GET/POST, ranking settings).
+- **Cross-site protection:** POST requires an `X-DKR` header naming the endpoint (`rebuild`, `adp`, `settings`) and a same-site Origin, so another website can't reuse your saved password.
 - **If the button doesn't appear:** the page can't reach `/api/status`. Check `systemctl status dk-nfl-ranker-trigger`.
 
 ## 10. Troubleshooting
@@ -203,6 +203,6 @@ The **Rebuild now** button sits under the banners. It fetches fresh FantasyPros 
 
 ## 11. What is exposed
 
-- nginx serves only `web/` (the page), `out/` (built rankings and simulations) and the two `/api/` endpoints of the rebuild service, all behind basic auth.
+- nginx serves only `web/` (the page), `out/` (built rankings and simulations) and the `/api/` endpoints of the rebuild service, all behind basic auth.
 - `.env`, `data/` (raw API responses), the code and the logs are not served.
 - The API key is used only by the build job, never by the browser.

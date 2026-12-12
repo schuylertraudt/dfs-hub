@@ -5,11 +5,13 @@ behind the site's basic auth, as
     POST /api/rebuild   starts `python -m ranker.schedule --force` in the background
     POST /api/adp?slate=main   body = DraftKings pre-draft rankings CSV; validated and saved to
                         data/adp/<slate>.csv for the next build (see dk_adp.py)
+    GET  /api/settings  {"settings": {...}, "schema": {...}}  ranking settings (see settings.py)
+    POST /api/settings  body = JSON {"ceiling": "top5", ...}; validated and saved to data/settings.json
 
 It takes no parameters and runs only that one fixed command. Guards:
   * one build at a time (a live child process, or the build lock held by a cron run);
   * COOLDOWN_S between manual builds, so the FantasyPros key can't be burned through;
-  * POST needs the header X-DKR: rebuild and, when the browser sends one, an Origin that
+  * POST needs the header X-DKR: rebuild / adp / settings (matching the path) and, when the browser sends one, an Origin that
     matches the Host. A cross-site page can't set that header without a CORS preflight,
     which this service never approves, so cached basic-auth credentials can't be reused
     from another site.
@@ -32,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import dk_adp
+from . import dk_adp, settings
 from .config import ROOT
 
 COOLDOWN_S = 600
@@ -124,16 +126,20 @@ def make_handler(trig: Trigger):
             self.wfile.write(data)
 
         def do_GET(self):
-            if self.path.split("?")[0] == "/api/status":
+            p = self.path.split("?")[0]
+            if p == "/api/status":
                 return self._send(200, trig.status())
+            if p == "/api/settings":
+                return self._send(200, {"settings": settings.load(trig.data_dir),
+                                        "schema": {k: {"default": v["default"], "options": v["options"]}
+                                                   for k, v in settings.SCHEMA.items()}})
             self._send(404, {"error": "not found"})
 
         def do_POST(self):
             path = urlsplit(self.path)
-            if path.path not in ("/api/rebuild", "/api/adp"):
+            if path.path not in ("/api/rebuild", "/api/adp", "/api/settings"):
                 return self._send(404, {"error": "not found"})
-            want = "rebuild" if path.path == "/api/rebuild" else "adp"
-            if self.headers.get("X-DKR") != want:
+            if self.headers.get("X-DKR") != path.path.rsplit("/", 1)[1]:
                 return self._send(403, {"error": "missing X-DKR header"})
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc != self.headers.get("Host", ""):
@@ -144,6 +150,14 @@ def make_handler(trig: Trigger):
                     self.rfile.read(min(n, 1024))
                 code, body = trig.start()
                 return self._send(code, body)
+            if path.path == "/api/settings":
+                if n <= 0 or n > 4096:
+                    return self._send(413, {"error": "send the settings as JSON (at most 4 KB)"})
+                try:
+                    saved = settings.save(trig.data_dir, json.loads(self.rfile.read(n)))
+                except (ValueError, settings.SettingsError) as e:
+                    return self._send(400, {"error": str(e)})
+                return self._send(200, {"saved": True, "settings": saved})
             if n <= 0 or n > dk_adp.MAX_BYTES:
                 return self._send(413, {"error": "send the CSV file (at most 2 MB)"})
             text = self.rfile.read(n).decode("utf-8", errors="replace")

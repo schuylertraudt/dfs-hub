@@ -21,7 +21,8 @@ injury:
     IR: 1.0
     PUP: 1.0
     SUSP: 1.0
-  # Soft statuses use the API probability when present, else this default.
+  # Soft statuses use the API probability when present (and use_api_probability), else this default.
+  use_api_probability: true
   default_miss:
     Q: 0.25
     NONE: 0.02
@@ -113,6 +114,7 @@ dst:
 
 # --- Pre-rank: autopick list optimizer (autopick.py) -----------------------------
 autopick:
+  target_percentile: 0.01  # finish the list optimizes for (site setting "ceiling"); published T stays the contest's
   correlated: false      # pre-rank ignores stacking (sims without correlation); the live draft tab keeps it
   hit_softness: 5.0      # points: P(top 1%) counts Phi((score - T) / h) per sim, not 0/1 (near-misses count partly; far less noise)
   threshold_pods: 600    # simulated pods per field model for its top-1% cutoff

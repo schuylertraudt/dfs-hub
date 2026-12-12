@@ -302,6 +302,7 @@ function chips(container, key) {
 function renderPre() {
   chips('pre', 'posPre');
   renderAdp();
+  renderSettings();
   const ol = $('#prelist'); ol.innerHTML = '';
   const frag = document.createDocumentFragment();
   for (const p of st.players) {
@@ -468,8 +469,9 @@ function renderBanners() {
     const ho = sc.held_out, pub = ho[sc.published];
     const others = Object.keys(ho).filter((k) => k !== sc.published && k !== 'previous')
       .map((k) => `${esc(k)} order ${ho[k].p_top1.toFixed(2)}%`).join(', ');
+    const tgt = +(100 * ((m.rank && m.rank.target_percentile) || 0.01)).toFixed(0);
     const qb1 = pub.rosters && pub.rosters.QB ? Math.round(100 * (pub.rosters.QB['1'] || 0)) : null;
-    b.appendChild(el('div', 'b-info', `Draft test on held-out drafts (no stacking): this list reaches the top 1% in ${pub.p_top1.toFixed(2)}% of drafts (${others}).`
+    b.appendChild(el('div', 'b-info', `Draft test on held-out drafts (${m.rank && m.rank.correlated ? 'with' : 'no'} stacking): this list reaches the top ${tgt}% in ${pub.p_top1.toFixed(2)}% of drafts (${others}).`
       + (qb1 != null ? ` One QB on ${qb1}% of its rosters.` : '')));
   }
   if (m.slate.lock_ts && now < m.slate.lock_ts) b.appendChild(el('div', 'b-info', `Locks ${new Date(m.slate.lock_ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`));
@@ -539,6 +541,7 @@ async function init() {
   const sel = $('#slate');
   sel.onchange = () => loadSlate(sel.value).catch(showErr);
   rebuildInit();
+  settingsInit();
   await loadSlate(sel.value).catch(showErr);
 }
 function fillSlates(keep) {
@@ -650,6 +653,54 @@ function renderAdp() {
   $('#adpMsg').textContent = d ? `DK ADP in use (uploaded ${new Date(d.uploaded_ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })})`
     : 'Field ADP: model (no DK file uploaded for this slate)';
   $('#adpMsg').className = 'd';
+}
+// Ranking settings (data/settings.json via the trigger service); applied at the next build.
+const SET_LABELS = { ceiling: 'Optimize for', volatility: 'Volatility (expert disagreement)', stacking: 'Stacking in pre-rank', injuries: 'Injuries' };
+const sets = { schema: null, saved: null };
+async function settingsInit() {
+  let body;
+  try {
+    const r = await fetch(API + 'settings', { cache: 'no-store' });
+    if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) return;
+    body = await r.json();
+  } catch (e) { return; }
+  sets.schema = body.schema; sets.saved = body.settings;
+  const form = $('#setForm'); form.innerHTML = '';
+  for (const [k, def] of Object.entries(sets.schema)) {
+    const lab = el('label', '', esc(SET_LABELS[k] || k));
+    const sel = document.createElement('select'); sel.dataset.key = k;
+    for (const [v, txt] of Object.entries(def.options)) {
+      const o = document.createElement('option'); o.value = v; o.textContent = txt; sel.appendChild(o);
+    }
+    sel.value = sets.saved[k];
+    form.appendChild(lab); form.appendChild(sel);
+  }
+  $('#setSave').onclick = saveSettings;
+  $('#settings').hidden = false;
+  renderSettings();
+}
+async function saveSettings() {
+  const m = $('#setMsg'), body = {};
+  document.querySelectorAll('#setForm select').forEach((s) => { body[s.dataset.key] = s.value; });
+  m.textContent = 'Saving...'; m.className = 'd';
+  try {
+    const r = await fetch(API + 'settings', { method: 'POST', headers: { 'X-DKR': 'settings', 'Content-Type': 'application/json' }, body: JSON.stringify(body), cache: 'no-store' });
+    const b = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(b.error || `HTTP ${r.status}`);
+    sets.saved = b.settings;
+    renderSettings();
+    m.textContent = 'Saved. Rebuild to apply (all slates).';
+  } catch (e) { m.textContent = 'Save failed: ' + e.message; m.className = 'bad'; }
+}
+function renderSettings() {
+  const cur = st.meta && st.meta.settings;
+  $('#stackHint').textContent = st.meta && st.meta.rank && st.meta.rank.correlated
+    ? 'This build counts stacking; the Live draft tab adjusts for the roster you have.'
+    : 'Stacking is not counted here; the Live draft tab adds it for the roster you have.';
+  $('#setActive').textContent = cur ? Object.keys(cur).map((k) => cur[k].label).join(' / ') : 'defaults';
+  if (!sets.saved || !cur) return;
+  const differs = Object.keys(sets.saved).some((k) => cur[k] && cur[k].value !== sets.saved[k]);
+  if (differs && !$('#setMsg').textContent) { $('#setMsg').textContent = 'Saved settings differ from this build: rebuild to apply.'; $('#setMsg').className = 'd'; }
 }
 function showErr(e) { $('#banners').appendChild(el('div', 'b-bad', esc(e.message || String(e)))); }
 

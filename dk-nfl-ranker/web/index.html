@@ -28,7 +28,13 @@
       <a id="dkCsv" class="small btnlike" hidden download>DK rankings CSV</a>
       <span id="adpMsg" class="d"></span>
     </div>
-    <p class="hint">Take the highest-ranked player still available. Stacking is not counted here; the Live draft tab adds it for the roster you have. "auto 35% @12": drafting top-down from this list takes him in 35% of simulated drafts, around pick 12.</p>
+    <details id="settings" hidden>
+      <summary class="small">Ranking settings: <span id="setActive" class="d"></span></summary>
+      <div id="setForm" class="setform"></div>
+      <div class="bar"><button id="setSave" class="small">Save</button><span id="setMsg" class="d"></span></div>
+      <p class="hint">Optimize for: the finish the list is built to reach. Top 1% favors ceiling; top 50% is close to ranking by projection. Volatility: how much expert disagreement widens a RB/WR/TE's range. Settings apply to all slates at the next rebuild.</p>
+    </details>
+    <p class="hint">Take the highest-ranked player still available. <span id="stackHint">Stacking is not counted here; the Live draft tab adds it for the roster you have.</span> "auto 35% @12": drafting top-down from this list takes him in 35% of simulated drafts, around pick 12.</p>
     <ol id="prelist" class="list"></ol>
   </section>
   <section id="live" class="view">

@@ -105,3 +105,29 @@ def test_adp_upload(svc):
     assert code == 200 and body["with_adp"] == 96
     assert (tmp / "adp" / "main.csv").read_bytes() == text
     assert not trig.running()                                            # upload does not start a build
+
+
+def test_settings_endpoint(svc):
+    url, trig, tmp = svc
+    code, body = call(url + "/api/settings")
+    assert code == 200 and body["settings"]["ceiling"] == "top1" and "top5" in body["schema"]["ceiling"]["options"]
+
+    def post(body, hdr):
+        req = urllib.request.Request(url + "/api/settings", method="POST", headers=hdr, data=body)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    good = json.dumps({"ceiling": "top5", "volatility": "full"}).encode()
+    assert post(good, {})[0] == 403
+    assert post(good, {"X-DKR": "adp"})[0] == 403
+    assert post(good, {"X-DKR": "settings", "Origin": "http://evil.example"})[0] == 403
+    assert post(b"{nope", {"X-DKR": "settings"})[0] == 400
+    assert post(json.dumps({"ceiling": "top3"}).encode(), {"X-DKR": "settings"})[0] == 400
+    code, body = post(good, {"X-DKR": "settings"})
+    assert code == 200 and body["settings"]["ceiling"] == "top5" and body["settings"]["stacking"] == "off"
+    assert json.loads((tmp / "settings.json").read_text())["volatility"] == "full"
+    assert call(url + "/api/settings")[1]["settings"]["ceiling"] == "top5"
+    assert not trig.running()

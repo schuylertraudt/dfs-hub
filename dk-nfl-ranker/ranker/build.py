@@ -25,7 +25,8 @@ import pandas as pd
 from .config import ROOT, load_priors
 from .contest import contest_warnings, load_contest
 from .export import mark_stale, publish_slate, slate_dir_name, update_index
-from . import dk_adp
+from . import dk_adp, settings as settings_mod
+from dataclasses import replace
 from .autopick import build_list, field_thresholds, value_order
 from .field import ADP_METHOD, field_adp
 from .fp_client import FPError
@@ -40,8 +41,10 @@ PLAYER_FIELDS = ["name", "short_name", "team", "opp", "home", "kickoff_ts", "pos
                  "field_drafted", "market_stats", "ecr_imputed", "cv"]
 
 
-def previous_list(out_root: Path | None, name: str, pool: pd.DataFrame) -> list | None:
-    """Last published pre-rank of this slate, as pool row indices (a starting point for the search)."""
+def previous_list(out_root: Path | None, name: str, pool: pd.DataFrame, settings: dict | None = None) -> list | None:
+    """Last published pre-rank of this slate, as pool row indices (a starting point for the search).
+    None when it was built under different ranking settings: it answers a different question, and the
+    keep-previous rule would otherwise hold the old order against the change."""
     if out_root is None:
         return None
     f = Path(out_root) / name / "players.json"
@@ -49,8 +52,13 @@ def previous_list(out_root: Path | None, name: str, pool: pd.DataFrame) -> list 
         return None
     try:
         recs = json.loads(f.read_text())
+        meta = json.loads((f.parent / "meta.json").read_text()) if (f.parent / "meta.json").exists() else {}
     except ValueError:
         return None
+    if settings is not None:
+        old = {k: v.get("value") for k, v in (meta.get("settings") or {}).items()} or settings_mod.defaults()
+        if old != settings:
+            return None
     loc = {int(i): k for k, i in enumerate(pool.index)}
     return [loc[int(r["id"])] for r in sorted(recs, key=lambda r: r.get("pre_rank") or 1e9) if int(r["id"]) in loc]
 
@@ -105,8 +113,12 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
     # condition on the roster you've built, so stacking is left to the live tab.
     corr = bool(cfg.get("correlated", False))
     P_rank = P if corr else simulate(pool, contest.scoring, priors, seed=seed + 7, correlated=False).points
-    ap = build_list(pool, P_rank, contest, adp, cfg, seed + 1, prev_list=prev, log=log, real_adp=real is not None)
-    T = ap.T if corr else field_thresholds(ap.pods, P, pool["position"].to_numpy(), contest)
+    # the list optimizes for the "ceiling" setting's finish; the published cutoff stays the contest's
+    target = float(cfg.get("target_percentile", contest.target_percentile))
+    ap = build_list(pool, P_rank, replace(contest, target_percentile=target), adp, cfg, seed + 1,
+                    prev_list=prev, log=log, real_adp=real is not None)
+    T = ap.T if corr and target == contest.target_percentile else \
+        field_thresholds(ap.pods, P, pool["position"].to_numpy(), contest)
 
     df = pool.copy()
     df["mean"] = P.mean(0)
@@ -175,10 +187,11 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
 def run(season=None, week=None, from_snapshot=None, contest_name="dk_battle_royale", slates=None,
         out_root: Path | None = None, allow_locked=False, now: datetime | None = None,
         priors: dict | None = None, data_dir: Path | None = None) -> list[str]:
-    priors = priors or load_priors()
     contest = load_contest(contest_name)
     out_root = Path(out_root or ROOT / "out")
     data_dir = Path(data_dir or ROOT / "data")
+    st = settings_mod.load(data_dir)
+    priors = settings_mod.apply(priors or load_priors(), st)
     now = now or datetime.now(timezone.utc)
     full, norm_meta, _snap = ingest(season, week, from_snapshot, priors)
     built, sl_list, warns = [], *build_slates(norm_meta["games"], slates or contest.slates)
@@ -196,8 +209,9 @@ def run(season=None, week=None, from_snapshot=None, contest_name="dk_battle_roya
             norm_meta["warnings"].append(f"DK ADP file for {sl.id} unreadable: {e}")
         players, pts, T, meta, extra = build_slate(
             full, norm_meta, contest, sl, priors, seed,
-            prev_list_fn=lambda pool, n=name: previous_list(out_root, n, pool),
+            prev_list_fn=lambda pool, n=name: previous_list(out_root, n, pool, st),
             log=lambda m, n=name: print(f"[{n}] {m}", flush=True), adp_file=adp_file)
+        meta["settings"] = settings_mod.describe(st)
         path = publish_slate(out_root, name, players, pts, T, meta, extra)
         update_index(out_root, {
             "dir": name, "label": f"{contest.label} - {sl.label}", "contest": contest.name, "slate": sl.id,
@@ -208,7 +222,7 @@ def run(season=None, week=None, from_snapshot=None, contest_name="dk_battle_roya
         sc = meta["scorecard"]
         ho = sc["held_out"]
         print(f"built {name}: {pts.shape[1]} players x {pts.shape[0]} sims in {meta['build_seconds']} s; "
-              f"published {sc['published']} list, held-out P(top 1%) "
+              f"published {sc['published']} list, held-out P(top {100 * priors['autopick']['target_percentile']:g}%) "
               + ", ".join(f"{k} {v['p_top1']:.2f}%" for k, v in ho.items()))
     return built
 

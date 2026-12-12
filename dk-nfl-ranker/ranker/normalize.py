@@ -199,7 +199,7 @@ def probability_of_playing(status: str | None, api_p: float, raw_status: str | N
         return 1.0 - float(inj["hard_status_miss"][status]), "status"
     if status is None and raw_status:          # unmapped designation -> treat as Q
         status = "Q"
-    if api_p == api_p:                          # not NaN
+    if api_p == api_p and inj.get("use_api_probability", True):   # not NaN
         return float(np.clip(api_p, 0.0, 1.0)), "api"
     return 1.0 - float(inj["default_miss"][status or "NONE"]), "default"
 
