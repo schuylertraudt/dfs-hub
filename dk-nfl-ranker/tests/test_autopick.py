@@ -145,3 +145,21 @@ def test_build_list_previous_list_is_a_baseline(setup):
     prev = list(np.argsort(adp))[:-3]            # three players missing from the last build
     r = build_list(pool, P, BR, adp, cfg, seed=2, prev_list=prev)
     assert "previous" in r.scorecard["held_out"]
+
+
+def test_segment_finds_steps():
+    from ranker.autopick import segment
+    x = np.array([5.0, 5.1, 4.9, 3.0, 3.1, 2.9, 3.0, 1.0, 1.1])
+    assert segment(x, 0.5).tolist() == [1, 1, 1, 2, 2, 2, 2, 3, 3]
+    assert segment(x, 1e6).tolist() == [1] * 9
+    assert segment(np.zeros(0), 1.0).tolist() == []
+
+
+def test_list_tiers_overall_and_position():
+    from ranker.autopick import list_tiers
+    L = np.array([0, 1, 2, 3, 4, 5, 6])
+    v = np.array([1.0, 0.98, 0.5, 0.49, 0.1, 0.0, 0.0])
+    pos = np.array(["WR", "RB", "WR", "RB", "WR", "QB", "QB"])
+    tier, pt = list_tiers(L, v, pos, reach=4, kappa=0.1)
+    assert tier.tolist() == [1, 1, 2, 2, 3, 4, 4]                # players past the reach: one last tier
+    assert pt[[0, 2, 4]].tolist() == [1, 2, 3] and pt[[1, 3]].tolist() == [1, 2] and pt[[5, 6]].tolist() == [1, 1]

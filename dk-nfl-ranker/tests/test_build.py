@@ -192,6 +192,9 @@ def test_end_to_end_build(fx, tmp_path):
         assert [p["pre_rank"] for p in players] == list(range(1, N + 1))
         assert read_bin(d / "thresholds.bin", (S,)).mean() == pytest.approx(meta["threshold"]["mean"], abs=0.06)
         assert any("not verified" in w for w in meta["warnings"])
+        tiers = [p["tier"] for p in sorted(players, key=lambda p: p["pre_rank"])]
+        assert tiers[0] == 1 and tiers == sorted(tiers)            # contiguous along the list
+        assert all(p["pos_tier"] >= 1 for p in players)
         assert {"id", "name", "team", "opp", "position", "injury_status", "p_play", "mean", "p50", "p90", "p99",
                 "ecr_rank", "field_adp", "pre_rank", "ecr_tier", "my_share", "field_drafted"} <= set(players[0])
         sc = meta["scorecard"]

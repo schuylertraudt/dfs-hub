@@ -350,6 +350,94 @@ def optimize(engine: Engine, bank: DraftBank, scorer: Scorer, L0: np.ndarray, st
     return st, accepted
 
 
+def player_values(points: np.ndarray, pool: pd.DataFrame, contest: Contest, fields: list, pods: dict,
+                  players: np.ndarray, softness: float, rng: np.random.Generator,
+                  n_sims: int = 2000, n_rosters: int = 200) -> np.ndarray:
+    """Per player, what he adds to a roster's chance of reaching the target: over simulated field
+    rosters that hold him, the soft hit rate minus the same roster with his position's replacement
+    player (the field-ADP replacement level) in his place. Weighted over field models; in hit-rate
+    units. Players not in `players` get 0."""
+    from .field import replacement_counts
+    pos = pool["position"].to_numpy()
+    mean = points.mean(0)
+    live = pool["p_play"].to_numpy() > 0
+    repl = {}
+    by_pos = {}
+    for q in contest.positions:
+        idx = np.nonzero((pos == q) & live)[0]
+        by_pos[q] = idx[np.argsort(-mean[idx], kind="stable")]
+    rn = replacement_counts(contest, {q: mean[i] for q, i in by_pos.items() if len(i)})
+    for q, idx in by_pos.items():
+        if len(idx):
+            repl[q] = int(idx[min(rn[q], len(idx) - 1)])
+    sims = rng.choice(points.shape[0], min(n_sims, points.shape[0]), replace=False)
+    Ps = points[sims]
+    v = np.zeros(len(pool))
+    wsum = sum(f.weight for f in fields)
+    for f in fields:
+        ros = pods[f.name]
+        ros = ros[(ros >= 0).sum(1) == contest.roster_size]
+        T = f.T[sims][:, None]
+        for i in players:
+            if pos[i] not in repl or i == repl[pos[i]]:
+                continue
+            rows = ros[(ros == i).any(1)]
+            if not len(rows):
+                continue
+            if len(rows) > n_rosters:
+                rows = rows[rng.choice(len(rows), n_rosters, replace=False)]
+            alt = np.where(rows == i, repl[pos[i]], rows)
+            a = roster_scores(Ps, rows, pos, contest)
+            b = roster_scores(Ps, alt, pos, contest)
+            v[i] += f.weight / wsum * float((ndtr((a - T) / softness) - ndtr((b - T) / softness)).mean())
+    return v
+
+
+def segment(x: np.ndarray, lam: float) -> np.ndarray:
+    """Contiguous groups of x (in the given order) minimizing within-group squared error plus lam
+    per group (exact dynamic program). Returns group numbers 1, 2, ..."""
+    n = len(x)
+    if n == 0:
+        return np.zeros(0, int)
+    cs = np.concatenate([[0.0], np.cumsum(x)])
+    cs2 = np.concatenate([[0.0], np.cumsum(x * x)])
+    best = np.full(n + 1, np.inf)
+    best[0] = 0.0
+    arg = np.zeros(n + 1, int)
+    for b in range(1, n + 1):
+        a = np.arange(b)
+        s = cs[b] - cs[a]
+        cost = best[a] + (cs2[b] - cs2[a] - s * s / (b - a)) + lam
+        k = int(np.argmin(cost))
+        best[b], arg[b] = cost[k], k
+    starts, b = [], n
+    while b > 0:
+        starts.append(arg[b])
+        b = arg[b]
+    g = np.zeros(n, int)
+    for st_ in starts:
+        g[st_:] += 1
+    return g
+
+
+def list_tiers(L: np.ndarray, values: np.ndarray, positions: np.ndarray, reach: int, kappa: float) -> tuple:
+    """Tiers along the list: overall (all positions) and within each position. Groups of the list's
+    players (to its reach) with similar value, by `segment` with lam = kappa x variance of their
+    values; players past the reach form one last tier."""
+    head = L[:reach + 1]
+    lam = kappa * float(np.var(values[head])) if len(head) > 1 else 1.0
+    tier = np.zeros(len(L), int)
+    tier[head] = segment(values[head], lam)
+    tier[L[reach + 1:]] = (tier[head].max() if len(head) else 0) + 1
+    pos_tier = np.zeros(len(L), int)
+    for q in np.unique(positions):
+        h = head[positions[head] == q]
+        pos_tier[h] = segment(values[h], lam) if len(h) else 0
+        rest = L[reach + 1:][positions[L[reach + 1:]] == q]
+        pos_tier[rest] = (pos_tier[h].max() if len(h) else 0) + 1
+    return tier, pos_tier
+
+
 def settle(st: ListState, ref_rank: np.ndarray, reach: int) -> int:
     """Move players toward the reference order (field ADP) wherever that changes no simulated
     draft: the order among players the list never reaches, or never chooses between, is
@@ -520,8 +608,18 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_a
     for p in range(n_p):
         r = ros[p * contest.pod_size:(p + 1) * contest.pod_size].ravel()
         drafted_by_field[r[r >= 0]] += 1
+    # tiers: players of similar value along the list (to the deepest pick it makes)
+    t1 = time.time()
+    reach_te = int(rank[fin.choices[fin.choices >= 0]].max()) - 1
+    tcfg = cfg.get("tiers", {})
+    value = player_values(points, pool, contest, fields, pods, L[:reach_te + 1], h, rng,
+                          int(tcfg.get("sims", 2000)), int(tcfg.get("rosters", 200)))
+    tier, pos_tier = list_tiers(L, value, positions, reach_te, float(tcfg.get("kappa", 0.4)))
+    if log:
+        log(f"tiers: {tier[L[:reach_te + 1]].max()} within the list's reach ({reach_te + 1}), {time.time() - t1:.1f} s")
     table = pd.DataFrame({"pre_rank": rank, "my_share": share.round(4), "my_median_pick": med,
-                          "field_drafted": (drafted_by_field / max(n_p, 1)).round(4)}, index=pool.index)
+                          "field_drafted": (drafted_by_field / max(n_p, 1)).round(4),
+                          "tier": tier, "pos_tier": pos_tier, "value": np.round(value * 100, 3)}, index=pool.index)
 
     nf = len(fields)
     card = {

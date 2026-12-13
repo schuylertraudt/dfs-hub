@@ -7,7 +7,7 @@ slate of the build it re-runs the optimizer once per setting combination other t
 default (settings.py: 4 ceilings x 3 volatilities x 2 injury sources = 24, the default already
 published by the build), and writes into the slate's directory:
 
-    variants/<key>.json         per player: id, pre_rank, my_share, my_median_pick, mean, p50,
+    variants/<key>.json         per player: id, pre_rank, tier, pos_tier, my_share, my_median_pick, mean, p50,
                                 p90, p99, p_play, rank_change   (key = ceiling.volatility.injuries)
     variants/sims-<vol>.<inj>.bin, thr-<vol>.<inj>.bin
                                 the live tab's sims and top-1% cutoffs for settings that change
@@ -181,6 +181,7 @@ def run_group(job: dict) -> list[str]:
         rows = []
         for j, i in enumerate(pool.index):
             r = {"id": int(i), "pre_rank": int(ap.table.at[i, "pre_rank"]),
+                 "tier": int(ap.table.at[i, "tier"]), "pos_tier": int(ap.table.at[i, "pos_tier"]),
                  "my_share": float(ap.table.at[i, "my_share"]),
                  "my_median_pick": (None if np.isnan(ap.table.at[i, "my_median_pick"])
                                     else float(ap.table.at[i, "my_median_pick"])),

@@ -305,12 +305,22 @@ function renderPre() {
   renderSettings();
   const ol = $('#prelist'); ol.innerHTML = '';
   const frag = document.createDocumentFragment();
-  for (const p of st.players.slice().sort((a, b) => a.pre_rank - b.pre_rank)) {
-    if (st.posPre !== 'ALL' && p.position !== st.posPre) continue;
+  const all = st.posPre === 'ALL';
+  const rows = st.players.slice().sort((a, b) => a.pre_rank - b.pre_rank).filter((p) => all || p.position === st.posPre);
+  const tierOf = (p) => (all ? p.tier : p.pos_tier);
+  const lastTier = rows.reduce((m, p) => Math.max(m, tierOf(p) || 0), 0);
+  let prevTier = null;
+  for (const p of rows) {
+    const t = tierOf(p);
+    if (t != null && t !== prevTier) {
+      const label = (all ? 'Tier ' : `${p.position} tier `) + t + (t === lastTier && prevTier != null ? ': rest (the list rarely gets this far)' : '');
+      frag.appendChild(el('li', 'tierline', esc(label)));
+      prevTier = t;
+    }
     const li = el('li', 'row' + (p.p_play <= 0 ? ' dead' : ''));
     li.innerHTML = `<div class="rk">${p.pre_rank}</div>
       <div><div class="nm">${posTag(p)}${esc(p.name)}${injTag(p)}</div>
-      <div class="sub">${game(p)} &middot; ${esc(p.position)}${p.ecr_rank} T${p.ecr_tier} &middot; ADP ${p.field_adp}${p.my_share >= 0.02 ? ` &middot; auto ${Math.round(100 * p.my_share)}% @${Math.round(p.my_median_pick)}` : ''}</div></div>
+      <div class="sub">${game(p)} &middot; ${p.pos_tier != null ? `${esc(p.position)} T${p.pos_tier} &middot; ` : ''}ECR ${esc(p.position)}${p.ecr_rank} &middot; ADP ${p.field_adp}${p.my_share >= 0.02 ? ` &middot; auto ${Math.round(100 * p.my_share)}% @${Math.round(p.my_median_pick)}` : ''}</div></div>
       <div class="num"><b>${p.mean.toFixed(1)}</b> <span class="d">p90 ${p.p90.toFixed(0)}</span><br>${chg(p)}</div>`;
     frag.appendChild(li);
   }
@@ -385,7 +395,7 @@ function renderLive() {
     const avTxt = a == null ? '' : `<span class="${a < 0.35 ? 'av-lo' : a < 0.7 ? 'av-mid' : 'av-hi'}">avail ${Math.round(a * 100)}%</span> &middot; `;
     li.innerHTML = `<div class="rk">${p.pre_rank}</div>
       <div><div class="nm">${posTag(p)}${esc(p.name)}${injTag(p)}${stk ? '<span class="badge stk">STK</span>' : ''}${bb ? '<span class="badge bb">BB</span>' : ''}</div>
-      <div class="sub">${avTxt}${game(p)} &middot; ${p.mean.toFixed(1)} / p90 ${p.p90.toFixed(0)} &middot; ADP ${p.field_adp}</div></div>
+      <div class="sub">${avTxt}${p.pos_tier != null ? `${esc(p.position)} T${p.pos_tier} &middot; ` : ''}${game(p)} &middot; ${p.mean.toFixed(1)} / p90 ${p.p90.toFixed(0)} &middot; ADP ${p.field_adp}</div></div>
       <div class="num">${num}</div>`;
     li.onclick = () => { st.sel = st.sel === p.id ? null : p.id; renderLive(); };
     frag.appendChild(li);

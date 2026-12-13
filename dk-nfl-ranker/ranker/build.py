@@ -37,7 +37,7 @@ from .slate import build_slates, slate_players
 
 PLAYER_FIELDS = ["name", "short_name", "team", "opp", "home", "kickoff_ts", "position", "role",
                  "injury_status", "injury_type", "practice", "p_play", "mean", "p50", "p90", "p99",
-                 "ecr_rank", "ecr_tier", "field_adp", "dk_adp", "proj_rank", "pre_rank", "my_share", "my_median_pick",
+                 "ecr_rank", "ecr_tier", "field_adp", "dk_adp", "proj_rank", "pre_rank", "tier", "pos_tier", "value", "my_share", "my_median_pick",
                  "field_drafted", "market_stats", "ecr_imputed", "cv"]
 
 

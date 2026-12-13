@@ -111,6 +111,13 @@ The pre-rank is a guide for live drafting: take the highest-ranked available pla
 - Sims: 10,000 per slate for the optimizer (`sim.n_sims`); the first 5,000 are published to `sims.bin` (`sim.n_publish`).
 - Build time: about 3 min per slate, plus ~90 s for the BettingPros pull.
 
+## Tiers
+The pre-rank shows tier lines: overall in the ALL view, and by position in the position views. Each row also carries "WR T2", the player's tier among his position.
+- **Value per player.** For each player the list can reach, take the simulated field rosters that hold him (up to 200 per field model, 2,000 sims). Compare each roster's chance of reaching the target finish with the same roster with his position's replacement-level player in his place, then average. This value accounts for ceiling (through the selected target) and position (through replacement level), and follows the ranking settings.
+- **Tiers.** The list is split into contiguous groups of similar value by an exact dynamic program. It minimizes within-tier squared error plus a cost per tier of `autopick.tiers.kappa` (0.4) x the variance of the values. Position tiers use the same split on each position's players in list order. Players past the list's reach (the deepest pick it makes in simulated drafts) form one last tier.
+- **Tiers follow the list.** A tier is a run of consecutive list spots, so a later tier can hold a player with a higher value than one in an earlier tier when the list places him later (usually because the field takes him later).
+- **Fields.** `players.json` carries `tier`, `pos_tier` and `value` (in percentage points of hit rate). Variant lists carry `tier` and `pos_tier`. The cost is about 10 s per list.
+
 ## Phase 5: frontend
 Three tabs. **Pre-rank** shows only the list, the Rebuild button and "Updated X ago"; red banners appear only for a locked slate or stale data. **Live draft** is the draft board. **Info** holds everything else: build and lock times, rebuild and BettingPros status, the draft-test scorecard, build warnings, DK ADP upload and download, ranking settings, and how to read the list.
 
