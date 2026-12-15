@@ -54,7 +54,7 @@ The BettingPros key allows 100 calls a day. One full fetch takes about 35 calls:
 ## DraftKings ADP (optional, recommended)
 DK's contest page offers a pre-draft rankings CSV (ID, Name, Position, ADP, Team). Download it and press **Upload DK ADP** on the site's Info tab. The upload is saved for the slate shown (`data/adp/<slate>.csv`, via `POST /api/adp?slate=...`). Then press **Rebuild now**.
 - **Field model.** The simulated field drafts from DK's ADP. Players without an ADP come after every player with one, in model order. This replaces the ECR-based model ADP, which put Higgins at 63 (DK: 28) and Corum at 15 (DK: 32). The projection-order field model drops to half weight.
-- **Upload file.** The build writes `dk_rankings.csv`, which is DK's file reordered by pre_rank. Download it from the **DK rankings CSV** link and upload it to DK yourself. Nothing in this project contacts DraftKings.
+- **Upload file.** **Download DK rankings CSV** on the Info tab writes DK's own file with its rows in the order of the list on screen, so it follows the ranking settings selected. The players the list ranks come first, in list order, then DK's other rows in DK's order. The build publishes `dk_template.json` for this: DK's rows with the matched player id each. It also publishes `dk_rankings.csv`, the same file for the default list. Upload the file to DK yourself. Nothing in this project contacts DraftKings.
 - **Matching.** Players are matched by name and position, then by last name, team and position. The build ignores a file, with a warning, if it was uploaded more than 6.5 days before the slate locks or if under 80% of its ranked players match the slate.
 
 ## Ranking settings

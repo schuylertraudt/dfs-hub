@@ -142,6 +142,7 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
     if real:
         _, _, rows, dk, info = real
         extra["dk_rankings.csv"] = dk_adp.rankings_csv(dk, rows, ap.table["pre_rank"].to_numpy())
+        extra["dk_template.json"] = dk_adp.template_json(dk, rows)
     if card["published"] not in ("optimized", "previous"):
         warnings.append(f"optimized list did not beat the {card['published']} baseline on held-out drafts; "
                         f"published the {card['published']} order")

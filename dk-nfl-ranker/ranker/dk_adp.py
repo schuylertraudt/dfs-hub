@@ -117,6 +117,16 @@ def rankings_csv(dk: pd.DataFrame, rows: pd.Series, pre_rank: np.ndarray) -> str
     return buf.getvalue()
 
 
+def template_json(dk: pd.DataFrame, rows: pd.Series) -> str:
+    """DK's file as JSON rows in DK's order, each with the matched pool player id (or null), so the
+    page can write the same CSV in the order of whichever list is selected."""
+    pid = {int(v): int(k) for k, v in rows.items() if pd.notna(v)}
+    out = [{"ID": int(r["ID"]), "Name": r["Name"], "Position": r["Position"],
+            "ADP": None if pd.isna(r["ADP"]) else float(r["ADP"]), "Team": r["Team"], "pid": pid.get(int(i))}
+           for i, r in dk.iterrows()]
+    return json.dumps({"columns": list(REQUIRED), "rows": out}, separators=(",", ":"))
+
+
 # --------------------------------------------------------------------------- storage
 
 def adp_dir(data_dir: Path) -> Path:

@@ -215,6 +215,15 @@ def test_end_to_end_build(fx, tmp_path):
     assert meta["files"]["dk_rankings"] == "dk_rankings.csv"
     rows = (d / "dk_rankings.csv").read_text().splitlines()
     assert rows[0] == "ID,Name,Position,ADP,Team" and len(rows) == 601
+    # the page rebuilds the same file from dk_template.json in any list's order
+    tpl = json.loads((d / meta["files"]["dk_template"]).read_text())
+    rank = {p["id"]: p["pre_rank"] for p in players}
+    ranked = sorted((r for r in tpl["rows"] if r["pid"] in rank), key=lambda r: rank[r["pid"]])
+    rest = [r for r in tpl["rows"] if r["pid"] not in rank]
+    fmt = lambda v: "" if v is None else str(v)
+    rebuilt = [",".join(tpl["columns"])] + [",".join(fmt(r[c]) for c in tpl["columns"]) for r in ranked + rest]
+    assert [x.split(",")[0] for x in rebuilt] == [x.split(",")[0] for x in rows]          # same DK IDs, same order
+    assert len(tpl["rows"]) == 600 and sum(r["pid"] is not None for r in tpl["rows"]) == meta["dk_adp"]["pool_matched"]
     top = min(players, key=lambda p: p["pre_rank"])
     assert rows[1].split(",")[1] == top["name"]
     jsn = next(p for p in players if p["name"] == "Jaxon Smith-Njigba")

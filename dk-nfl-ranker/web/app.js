@@ -687,11 +687,34 @@ async function uploadAdp(file) {
     m.textContent = `Saved for ${slate}: ${b.with_adp} players with ADP. Rebuild to use it.`;
   } catch (e) { m.textContent = 'Upload failed: ' + e.message; m.className = 'bad'; }
 }
+// DK pre-draft rankings file in the order of the list shown (selected settings included): DK's own
+// file (uploaded with the ADP) with its rows reordered. Upload it to DK by hand.
+const csvCell = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v));
+async function downloadDkCsv() {
+  const m = st.meta, f = m.files || {};
+  let text;
+  if (f.dk_template) {
+    const t = await getJSON(st.dir + '/' + f.dk_template);
+    const rank = new Map(st.players.map((p) => [p.id, p.pre_rank]));
+    const ranked = t.rows.filter((r) => r.pid != null && rank.has(r.pid)).sort((a, b) => rank.get(a.pid) - rank.get(b.pid));
+    const rest = t.rows.filter((r) => !(r.pid != null && rank.has(r.pid)));       // DK rows we don't rank: DK's order, after ours
+    text = [t.columns.join(',')].concat(ranked.concat(rest).map((r) => t.columns.map((c) => csvCell(r[c])).join(','))).join('\n') + '\n';
+  } else {
+    text = await (await fetch(DATA + st.dir + '/' + f.dk_rankings, { cache: 'no-cache' })).text();   // builds before the template
+  }
+  const cur = curSettings();
+  const name = `dk-rankings-${m.season}-w${m.week}-${m.slate.id}${isDefault(cur) ? '' : '-' + setKey(cur)}.csv`;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
 function renderAdp() {
   const a = $('#dkCsv'), m = st.meta;
-  const f = m && m.files && m.files.dk_rankings;
+  const f = m && m.files && (m.files.dk_template || m.files.dk_rankings);
   a.hidden = !f;
-  if (f) a.href = DATA + st.dir + '/' + f;
+  a.onclick = () => downloadDkCsv().catch((e) => { $('#adpMsg').textContent = 'Download failed: ' + e.message; $('#adpMsg').className = 'bad'; });
   const d = m && m.dk_adp;
   $('#adpMsg').textContent = d ? `DK ADP in use (uploaded ${new Date(d.uploaded_ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })})`
     : 'Field ADP: model (no DK file uploaded for this slate)';
