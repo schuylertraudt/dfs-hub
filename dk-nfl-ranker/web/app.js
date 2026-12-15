@@ -693,7 +693,7 @@ const csvCell = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String
 async function downloadDkCsv() {
   const m = st.meta, f = m.files || {};
   let text;
-  if (f.dk_template) {
+  if (f.dk_template && exportState().ok) {
     const t = await getJSON(st.dir + '/' + f.dk_template);
     const rank = new Map(st.players.map((p) => [p.id, p.pre_rank]));
     const ranked = t.rows.filter((r) => r.pid != null && rank.has(r.pid)).sort((a, b) => rank.get(a.pid) - rank.get(b.pid));
@@ -703,18 +703,29 @@ async function downloadDkCsv() {
     text = await (await fetch(DATA + st.dir + '/' + f.dk_rankings, { cache: 'no-cache' })).text();   // builds before the template
   }
   const cur = curSettings();
-  const name = `dk-rankings-${m.season}-w${m.week}-${m.slate.id}${isDefault(cur) ? '' : '-' + setKey(cur)}.csv`;
+  const name = `dk-rankings-${m.season}-w${m.week}-${m.slate.id}${exportState().ok && !isDefault(cur) ? '-' + setKey(cur) : ''}.csv`;
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
   a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+// Which list the DK file will follow: the selected one when it can, else the default, said plainly.
+function exportState() {
+  const m = st.meta, f = (m && m.files) || {}, cur = curSettings();
+  if (isDefault(cur)) return { ok: true, label: 'default settings' };
+  const sel = Object.keys(SETTINGS).filter((k) => cur[k] !== SETTINGS[k].def).map((k) => SETTINGS[k].options[cur[k]]).join(' / ');
+  if (!f.dk_template) return { ok: false, label: 'default settings', why: `${sel} can't be exported from this build (made before the export followed settings); rebuild once.` };
+  if (sets.pending) return { ok: false, label: 'default settings', why: `${sel} isn't computed yet for this build, so the file would be the default list.` };
+  return { ok: true, label: sel };
+}
 function renderAdp() {
   const a = $('#dkCsv'), m = st.meta;
   const f = m && m.files && (m.files.dk_template || m.files.dk_rankings);
   a.hidden = !f;
-  a.onclick = () => downloadDkCsv().catch((e) => { $('#adpMsg').textContent = 'Download failed: ' + e.message; $('#adpMsg').className = 'bad'; });
+  const ex = exportState();
+  a.textContent = `Download DK rankings CSV (${ex.label})`;
+  $('#dkCsvWhy').textContent = f && !ex.ok ? ex.why : '';
   const d = m && m.dk_adp;
   $('#adpMsg').textContent = d ? `DK ADP in use (uploaded ${new Date(d.uploaded_ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })})`
     : 'Field ADP: model (no DK file uploaded for this slate)';
