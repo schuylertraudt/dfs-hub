@@ -282,6 +282,13 @@ function injTag(p) {
   return `<span class="badge inj-${esc(p.injury_status)}">${esc(p.injury_status)}${pp}</span>`;
 }
 function game(p) { return `${esc(p.team)} ${p.home === false ? '@' : 'v'} ${esc(p.opp || '')}`; }
+// Playoffs: the team's chances instead of this week's game. "in 97%" = makes the playoffs,
+// "bye 75%" = first-round bye (scores 0 in the Wild Card round), games = expected playoff games.
+function teamLine(p) {
+  if (!(p.team_make > 0)) return `${esc(p.team)} out`;
+  const bye = p.team_bye >= 0.05 ? ` bye ${Math.round(100 * p.team_bye)}%` : '';
+  return `${esc(p.team)} in ${Math.round(100 * p.team_make)}%${bye} ${p.team_games.toFixed(1)}g`;
+}
 function chg(p) {
   if (p.rank_change == null) return st.meta.previous_build_found && p.newTag !== false ? '<span class="new">new</span>' : '';
   if (p.rank_change > 0) return `<span class="up">&#9650;${p.rank_change}</span>`;
@@ -317,10 +324,10 @@ function renderPre() {
       frag.appendChild(el('li', 'tierline', esc(label)));
       prevTier = t;
     }
-    const li = el('li', 'row' + (p.p_play <= 0 ? ' dead' : ''));
+    const li = el('li', 'row' + (p.p_play <= 0 || (isPlayoffs() && !(p.team_make > 0)) ? ' dead' : ''));
     li.innerHTML = `<div class="rk">${p.pre_rank}</div>
       <div><div class="nm">${posTag(p)}${esc(p.name)}${injTag(p)}</div>
-      <div class="sub">${game(p)} &middot; ${p.pos_tier != null ? `${esc(p.position)} T${p.pos_tier} &middot; ` : ''}ECR ${esc(p.position)}${p.ecr_rank} &middot; ADP ${p.field_adp}${p.my_share >= 0.02 ? ` &middot; auto ${Math.round(100 * p.my_share)}% @${Math.round(p.my_median_pick)}` : ''}</div></div>
+      <div class="sub">${isPlayoffs() ? teamLine(p) : game(p)} &middot; ${p.pos_tier != null ? `${esc(p.position)} T${p.pos_tier} &middot; ` : ''}ECR ${esc(p.position)}${p.ecr_rank} &middot; ADP ${p.field_adp}${p.my_share >= 0.02 ? ` &middot; auto ${Math.round(100 * p.my_share)}% @${Math.round(p.my_median_pick)}` : ''}</div></div>
       <div class="num"><b>${p.mean.toFixed(1)}</b> <span class="d">p90 ${p.p90.toFixed(0)}</span><br>${chg(p)}</div>`;
     frag.appendChild(li);
   }
@@ -463,7 +470,13 @@ function footText() {
   return parts.join(' · ');
 }
 
-function fmtWhen(ts) { return new Date(ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }); }
+function fmtWhen(ts) {
+  // weekday alone within 6 days; the date too further out (the playoff lock is weeks away)
+  const far = Math.abs(ts - Date.now() / 1000) > 6 * 86400;
+  return new Date(ts * 1000).toLocaleString([], far
+    ? { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
+    : { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+}
 // Top of the page: only problems that change what you do (locked, stale data).
 function renderBanners() {
   const b = $('#banners'); b.innerHTML = '';
@@ -497,7 +510,8 @@ function renderInfo() {
   const mk = m.market || {};
   if (mk.lines_fetched_utc) rows.push(`Betting lines from ${rbAgo(mk.lines_fetched_utc)}` + (mk.lines_reused ? ` (reused: ${mk.lines_reused})` : ''));
   const sc = m.scorecard;
-  if (sc && sc.held_out && sc.held_out[sc.published]) {
+  if (isPlayoffs()) rows.push(...playoffInfo(m));
+  else if (sc && sc.held_out && sc.held_out[sc.published]) {
     const ho = sc.held_out, pub = ho[sc.published];
     const others = Object.keys(ho).filter((k) => k !== sc.published && k !== 'previous')
       .map((k) => `${k} order ${ho[k].p_top1.toFixed(2)}%`).join(', ');
@@ -509,11 +523,56 @@ function renderInfo() {
   const vs = sets.variants && sets.variants.build === m.built_utc ? sets.variants : null;
   const vi = vs && !isDefault(curSettings()) && vs.done[setKey(curSettings())];
   if (vi && vi.p_top != null) rows.push(`Selected settings: top ${+(100 * vi.target).toFixed(0)}% in ${vi.p_top.toFixed(2)}% of held-out drafts`);
+  if (vi && vi.report && vi.report.expected_return != null) rows.push(`Selected settings: ${playoffReport(vi.report)}`);
   rows.push(variantState().text);
   if (!m.contest.verified) rows.push('Contest settings not verified against the DK contest page');
   for (const w of (m.warnings || []).filter((w) => !/not verified/.test(w))) rows.push(w);
   ul.innerHTML = '';
   for (const r of rows) ul.appendChild(el('li', '', esc(r)));
+  renderTeams();
+}
+const fx = (x) => (x == null ? '?' : x.toFixed(2) + 'x');
+function playoffReport(r) {
+  const cap = r.expected_return_capped != null && r.expected_return_capped !== r.expected_return ? ` (capped ${fx(r.expected_return_capped)})` : '';
+  return `expected return ${fx(r.expected_return)}${cap}; reaches Divisional ${pct(r.p_reach_div)}, `
+    + `Conference ${pct(r.p_reach_conf)}, Super Bowl round ${pct(r.p_reach_sb, 2)}`;
+}
+function playoffInfo(m) {
+  const sel = curSettings().tournament;
+  const out = [], t = (m.tournaments || []).find((x) => x.id === sel) || m.tournament, sc = m.scorecard;
+  if (t) {
+    const r = t.rounds.map((x) => x.advance ? `${x.contest_size}/${x.advance}` : `final ${x.contest_size}`).join(', ');
+    out.push(`Tournament: ${t.label}: $${t.entry_fee} entry, contests (entries/advancing) ${r}; `
+      + `about ${t.entries.toLocaleString()} entries; prizes return ${Math.round(100 * t.return_to_field)}% of entry fees`
+      + (t.verified ? '' : ' (sizes and prizes not verified: contests/dk_playoff_best_ball.yaml)'));
+  }
+  if (sc && sc.held_out && sc.held_out[sc.published]) {
+    const ho = sc.held_out, pub = ho[sc.published].report;
+    const dflt = m.tournament && t && t.id !== m.tournament.id ? ` (default list, ${m.tournament.label})` : '';
+    if (pub) out.push(`Draft test${dflt} (held-out drafts and sims), this list: ${playoffReport(pub)}`
+      + (pub.expected_return_capped != null && pub.expected_return_capped !== pub.expected_return
+        ? '. Expected return is prize / entry fee. "Capped" counts each prize at most at the top-1%-of-final prize; the list is optimized on it because the full payout is decided by a few simulated outcomes.' : ''));
+    for (const k of Object.keys(ho).filter((k) => k !== sc.published && k !== 'previous' && ho[k].report))
+      out.push(`${k} order: ${playoffReport(ho[k].report)}`);
+    if (sc.field_reach) out.push(`Simulated field: reaches Divisional ${pct(sc.field_reach.div)}, Conference ${pct(sc.field_reach.conf)}, Super Bowl round ${pct(sc.field_reach.sb, 2)}`);
+    if (sc.field_check) out.push(`Model check: the simulated field's expected return is ${fx(sc.field_check.field_return)} (prize pool / fees ${fx(sc.field_check.target)})`);
+  }
+  const f = m.futures || {};
+  if (f.fetched_utc) out.push(`Team futures (BettingPros) from ${rbAgo(f.fetched_utc)}` + (f.reused ? ` (reused: ${f.reused})` : ''));
+  if (m.bracket && m.bracket.field) out.push(`Playoff field: ${m.bracket.field}`);
+  return out;
+}
+function renderTeams() {
+  const box = $('#teams');
+  if (!box) return;
+  const tm = isPlayoffs() && st.meta.teams;
+  box.hidden = !tm;
+  if (!tm) return;
+  const rows = tm.filter((t) => t.sim_make >= 0.01);
+  const p0 = (x) => (x == null ? '' : Math.round(100 * x) + '%');
+  $('#teamsBody').innerHTML = rows.map((t) => `<tr><td>${esc(t.team)}</td><td>${t.W}-${t.L}${t.T ? '-' + t.T : ''}</td>`
+    + `<td>${p0(t.sim_make)}</td><td>${p0(t.sim_bye)}</td><td>${t.exp_games.toFixed(2)}</td><td>${p0(t.plays_sb)}</td>`
+    + `<td>${(100 * t.sim_champ).toFixed(1)}%</td></tr>`).join('');
 }
 
 // ------------------------------------------------------------------ loading
@@ -536,6 +595,10 @@ async function loadSlate(dir) {
   sets.cache.clear(); sets.variants = null;
   st.N = players.length; st.S = 0;
   st.idToCol = new Map(players.map((p, j) => [p.id, j]));
+  settingsInit();
+  const liveOk = meta.live !== false;
+  document.querySelector('#tabs button[data-view="live"]').hidden = !liveOk;
+  if (!liveOk && st.view === 'live') document.querySelector('#tabs button[data-view="pre"]').click();
   loadDraft();
   renderBanners(); renderPre(); renderLive();
   $('#foot').textContent = footText();
@@ -582,7 +645,6 @@ async function init() {
   const sel = $('#slate');
   sel.onchange = () => loadSlate(sel.value).catch(showErr);
   rebuildInit();
-  settingsInit();
   await loadSlate(sel.value).catch(showErr);
 }
 function fillSlates(keep) {
@@ -714,7 +776,8 @@ async function downloadDkCsv() {
 function exportState() {
   const m = st.meta, f = (m && m.files) || {}, cur = curSettings();
   if (isDefault(cur)) return { ok: true, label: 'default settings' };
-  const sel = Object.keys(SETTINGS).filter((k) => cur[k] !== SETTINGS[k].def).map((k) => SETTINGS[k].options[cur[k]]).join(' / ');
+  const sch = schema();
+  const sel = Object.keys(sch).filter((k) => cur[k] !== sch[k].def).map((k) => sch[k].options[cur[k]]).join(' / ');
   if (!f.dk_template) return { ok: false, label: 'default settings', why: `${sel} can't be exported from this build (made before the export followed settings); rebuild once.` };
   if (sets.pending) return { ok: false, label: 'default settings', why: `${sel} isn't computed yet for this build, so the file would be the default list.` };
   return { ok: true, label: sel };
@@ -738,30 +801,37 @@ const SETTINGS = {
   volatility: { label: 'Volatility (expert disagreement)', def: 'half', options: { off: 'Off', half: 'Half (default)', full: 'Full' } },
   injuries: { label: 'Injuries', def: 'fp', options: { fp: 'FantasyPros play probability', status: 'By status only (Q = 75%)' } },
 };
-const sets = { cur: null, variants: null, cache: new Map(), timer: null };
+const sets = { cur: null, curFor: null, variants: null, cache: new Map(), timer: null };
+// Playoff best ball slates carry their own settings (tournament, volatility) in meta.settings_schema.
+const isPlayoffs = () => !!(st.meta && st.meta.kind === 'playoffs');
+const schema = () => (st.meta && st.meta.settings_schema) || SETTINGS;
+const setStoreKey = () => (isPlayoffs() ? 'dkr:settings:playoffs' : 'dkr:settings');
 function curSettings() {
-  if (!sets.cur) {
-    const s = store.get('dkr:settings') || {};
-    sets.cur = {};
-    for (const [k, d] of Object.entries(SETTINGS)) sets.cur[k] = d.options[s[k]] ? s[k] : d.def;
+  if (!sets.cur || sets.curFor !== setStoreKey()) {
+    const s = store.get(setStoreKey()) || {};
+    sets.cur = {}; sets.curFor = setStoreKey();
+    for (const [k, d] of Object.entries(schema())) sets.cur[k] = d.options[s[k]] ? s[k] : d.def;
   }
   return sets.cur;
 }
-const setKey = (s) => Object.keys(SETTINGS).map((k) => s[k]).join('.');
-const isDefault = (s) => Object.keys(SETTINGS).every((k) => s[k] === SETTINGS[k].def);
+const setKey = (s) => Object.keys(schema()).map((k) => s[k]).join('.');
+const isDefault = (s) => Object.keys(schema()).every((k) => s[k] === schema()[k].def);
 function settingsInit() {
   const form = $('#setForm'); form.innerHTML = '';
+  sets.cur = null;
   const cur = curSettings();
-  for (const [k, def] of Object.entries(SETTINGS)) {
+  for (const [k, def] of Object.entries(schema())) {
     const sel = document.createElement('select'); sel.dataset.key = k;
     for (const [v, txt] of Object.entries(def.options)) {
       const o = document.createElement('option'); o.value = v; o.textContent = txt; sel.appendChild(o);
     }
     sel.value = cur[k];
-    sel.onchange = () => { cur[k] = sel.value; store.set('dkr:settings', cur); applySettings(true); };
+    sel.onchange = () => { cur[k] = sel.value; store.set(setStoreKey(), cur); applySettings(true); };
     form.appendChild(el('label', '', esc(def.label))); form.appendChild(sel);
   }
   $('#settings').hidden = false;
+  $('#setHintBR').hidden = isPlayoffs(); $('#setHintPO').hidden = !isPlayoffs();
+  $('#readBR').hidden = isPlayoffs(); $('#readPO').hidden = !isPlayoffs();
 }
 async function loadVariantsIndex() {
   try {
@@ -811,11 +881,11 @@ async function applySettings(refetch) {
 function variantState() {
   const v = sets.variants && st.meta && sets.variants.build === st.meta.built_utc ? sets.variants : null;
   const running = !!(rb.status && rb.status.variants_running) || !!(rb.status && rb.status.running);
-  const ready = v ? Object.keys(v.done).length : 1, total = v ? v.total : 24;
+  const ready = v ? Object.keys(v.done).length : 1, total = v ? v.total : (isPlayoffs() ? 6 : 24);
   const errs = v && v.errors ? Object.values(v.errors) : [];
   let text, canStart = false;
   if (ready >= total) text = `All ${total} setting combinations ready.`;
-  else if (running) text = `Computing setting combinations: ${ready} of ${total} ready (about 1-2 min each).`;
+  else if (running) text = `Computing setting combinations: ${ready} of ${total} ready (about ${isPlayoffs() ? '3-5' : '1-2'} min each).`;
   else if (errs.length) { text = `Computing setting combinations failed (${errs[0]}). ${ready} of ${total} ready.`; canStart = true; }
   else if (!v) { text = 'Setting combinations not computed for this build.'; canStart = true; }
   else { text = `Computing stopped: ${ready} of ${total} ready.`; canStart = true; }
@@ -833,7 +903,8 @@ async function startVariants(btn) {
 }
 function renderSettings() {
   const cur = curSettings(), note = $('#setNote');
-  const summary = isDefault(cur) ? 'defaults' : Object.keys(SETTINGS).filter((k) => cur[k] !== SETTINGS[k].def).map((k) => SETTINGS[k].options[cur[k]]).join(' / ');
+  const sch = schema();
+  const summary = isDefault(cur) ? 'defaults' : Object.keys(sch).filter((k) => cur[k] !== sch[k].def).map((k) => sch[k].options[cur[k]]).join(' / ');
   $('#setActive').textContent = summary;
   const vs = variantState();
   const m = $('#setMsg'); m.innerHTML = '';

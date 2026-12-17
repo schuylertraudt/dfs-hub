@@ -68,6 +68,8 @@ def groups() -> list[tuple[dict, list[str]]]:
 
 
 def group_tag(c: dict) -> str:
+    if "volatility" in c and len(c) == 1:
+        return c["volatility"]
     return ".".join(c[k] for k in S.SCHEMA if k != "ceiling")
 
 
@@ -122,7 +124,7 @@ def run_group_safe(job: dict) -> list[str]:
     """run_group, with a failure recorded in variants.json (the page shows it) instead of lost."""
     import traceback
     try:
-        return run_group(job)
+        return run_playoff_group(job) if job.get("kind") == "playoffs" else run_group(job)
     except Exception as e:                 # noqa: BLE001
         traceback.print_exc()
         _mark_error(job, f"{type(e).__name__}: {e}")
@@ -224,6 +226,93 @@ def run_group(job: dict) -> list[str]:
     return written
 
 
+# --------------------------------------------------------------------------- #
+# playoff best ball: tournament x volatility
+# --------------------------------------------------------------------------- #
+
+def playoff_groups(meta: dict) -> tuple[str, list[tuple[str, list[str]]]]:
+    """(default key, [(volatility, tournaments to optimize)]) for a playoffs build."""
+    sch = meta["settings_schema"]
+    dflt = S.playoff_key(meta["settings"]["tournament"]["value"], meta["settings"]["volatility"]["value"])
+    tours = list(sch["tournament"]["options"])
+    vols = sorted(sch["volatility"]["options"], key=lambda v: v != meta["settings"]["volatility"]["value"])
+    return dflt, [(v, [t for t in tours if S.playoff_key(t, v) != dflt]) for v in vols]
+
+
+def run_playoff_group(job: dict) -> list[str]:
+    """One volatility of a playoffs build: inputs once, then one list per tournament."""
+    from . import futures, playoffs
+    slate_dir = Path(job["dir"])
+    bid, vol = job["build"], job["group"]["volatility"]
+    log = (lambda m: print(f"[{slate_dir.name} {vol}] {m}", flush=True))
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+    meta = json.loads((slate_dir / "meta.json").read_text())
+    if meta.get("built_utc") != bid:
+        return []
+    base = json.loads((slate_dir / "players.json").read_text())
+    ids = [int(p["id"]) for p in base]
+    priors = S.apply(job.get("priors") or load_priors(), {**S.defaults(), "volatility": vol})
+    data_dir = Path(job.get("data_dir") or ROOT / "data")
+    full, nm, _snap = ingest(from_snapshot=Path(meta["freshness"]["snapshot"]), priors=priors, write=False)
+    offers = futures.load_file(data_dir, (meta.get("futures") or {}).get("file") or "")
+    if offers is None:
+        raise RuntimeError("the build's team futures file is gone")
+    built = datetime.fromisoformat(bid)
+    ctx = playoffs.inputs(full, nm, priors, data_dir, built, offers, meta.get("futures"), int(meta["sim"]["seed"]),
+                          fixed_adp={int(p["id"]): p["field_adp"] for p in base}, write_cache=False)
+    pool, P = ctx["pool"], ctx["P"]
+    order = {i: k for k, i in enumerate(pool.index)}
+    default_list = [order[i] for i in ids if i in order]
+    stats = {"mean": P.mean(0), "p50": np.percentile(P, 50, axis=0), "p90": np.percentile(P, 90, axis=0),
+             "p99": np.percentile(P, 99, axis=0)}
+    rm = ctx["RP"].mean(1)
+    tours = {t.id: t for t in playoffs.load_tournaments(ctx["contest"])}
+    out_dir, prev_dir = slate_dir / "variants", slate_dir / "variants_prev"
+    written = []
+    for tid in job["ceilings"]:
+        k = S.playoff_key(tid, vol)
+        prev = None
+        try:
+            old = json.loads((prev_dir / f"{k}.json").read_text())
+            prev_rank = {int(r["id"]): r["pre_rank"] for r in old}
+            prev = [order[i] for i in sorted(prev_rank, key=prev_rank.get) if i in order]
+        except (OSError, ValueError, KeyError):
+            prev_rank = {}
+        ap, obj, _ = playoffs.optimize_for(ctx, priors, tours[tid], prev or default_list, None,
+                                           float(priors["autopick"].get("variant_time_budget_s", 120)),
+                                           real_adp_used=meta.get("dk_adp") is not None)
+        rows = []
+        for j, i in enumerate(pool.index):
+            r = {"id": int(i), "pre_rank": int(ap.table.at[i, "pre_rank"]),
+                 "tier": int(ap.table.at[i, "tier"]), "pos_tier": int(ap.table.at[i, "pos_tier"]),
+                 "my_share": float(ap.table.at[i, "my_share"]),
+                 "my_median_pick": (None if np.isnan(ap.table.at[i, "my_median_pick"])
+                                    else float(ap.table.at[i, "my_median_pick"])),
+                 "round_means": [round(float(x), 2) for x in rm[:, j]]}
+            for s_, v in stats.items():
+                r[s_] = round(float(v[j]), 2)
+            pr = prev_rank.get(int(i))
+            r["rank_change"] = None if pr is None else int(pr) - r["pre_rank"]
+            rows.append(r)
+        if build_id(slate_dir) != bid:
+            return written
+        out_dir.mkdir(exist_ok=True)
+        _write(out_dir / f"{k}.json", json.dumps(rows, separators=(",", ":")))
+        sc = ap.scorecard
+        rep_ = sc["held_out"][sc["published"]].get("report") or {}
+        info = {"file": f"variants/{k}.json", "published": sc["published"],
+                "expected_return": rep_.get("expected_return"), "report": rep_,
+                "tournament": tours[tid].describe()}
+        if not _mark_done(slate_dir, bid, {k: info}):
+            return written
+        written.append(k)
+        log(f"{k}: {sc['published']} list, held-out expected return {rep_.get('expected_return')}x, {sc['seconds']} s")
+    return written
+
+
 def jobs_for(out_root: Path, now: float) -> list[dict]:
     try:
         idx = json.loads((out_root / "index.json").read_text())
@@ -240,6 +329,23 @@ def jobs_for(out_root: Path, now: float) -> list[dict]:
             cur = json.loads(f.read_text())
         except (OSError, ValueError):
             cur = {}
+        try:
+            meta = json.loads((d / "meta.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if meta.get("kind") == "playoffs":
+            dflt, grp = playoff_groups(meta)
+            if cur.get("build") != bid:
+                cur = {"build": bid, "default": dflt, "total": 1 + sum(len(t) for _, t in grp),
+                       "done": {dflt: {"file": "players.json"}}, "started_utc": datetime.now(timezone.utc).isoformat()}
+            cur.pop("errors", None)
+            _write(f, json.dumps(cur))
+            for vol, ts in grp:
+                todo = [t for t in ts if S.playoff_key(t, vol) not in cur["done"]]
+                if todo:
+                    jobs.append({"dir": str(d), "build": bid, "group": {"volatility": vol}, "ceilings": todo,
+                                 "kind": "playoffs"})
+            continue
         if cur.get("build") != bid:
             keys = [key({**c, "ceiling": x}) for c, xs in groups() for x in xs]
             cur = {"build": bid, "default": DEFAULT_KEY, "total": len(keys) + 1,

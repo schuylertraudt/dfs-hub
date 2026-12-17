@@ -1,0 +1,71 @@
+# DraftKings NFL Playoff Best Ball. Format from DK's rules page (help/rules/nfl/playoff-best-ball,
+# last updated 2026-08-13, read 2026-12-17): live snake draft, 30-second picks, 12 players
+# (QB, RB, WR, WR, TE, FLEX + 6 bench), up to 3 QB and 3 TE, players from at least 2 NFL teams,
+# DK classic scoring. Four rounds (Wild Card, Divisional, Conference, Super Bowl), each scored on
+# its own; a set number of entries per contest advance; Round 4 is one contest.
+# Contest sizes, advancement and prizes are set per tournament on DK (contest details page), not
+# in the rules: see `tournaments` below.
+name: dk_playoff_best_ball
+label: DK Playoff Best Ball
+verified: true
+format: classic
+scoring: dk_nfl
+
+pod_size: 6
+rounds: 12
+positions_included: [QB, RB, WR, TE]
+slots:
+  - {name: QB, eligible: [QB]}
+  - {name: RB, eligible: [RB]}
+  - {name: WR, eligible: [WR]}
+  - {name: WR, eligible: [WR]}
+  - {name: TE, eligible: [TE]}
+  - {name: FLEX, eligible: [RB, WR, TE]}
+bench: 6
+lineup_mode: best_ball
+min_teams: 2
+max_per_position: {QB: 3, TE: 3}
+slates: [playoffs]
+
+playoffs:
+  # Drafts lock at the first Wild Card kickoff (DK starts Round 1 then). Saturday 2027-01-16,
+  # 4:30 PM ET is the usual first Wild Card slot: confirm when the NFL sets the schedule.
+  lock_utc: "2027-01-16T21:30:00+00:00"
+  # Builds run from this date (the contest opened before 2026-12-14).
+  start_utc: "2026-12-01T00:00:00+00:00"
+  # After Week 18: the playoff field, team code -> seed (1-7), e.g. {BUF: 1, ...}. Empty = sampled
+  # from the futures markets.
+  seeds: {}
+
+  # Tournaments the pre-rank can be optimized for (site setting "Tournament"; first = default).
+  # Per round: contest_size = entries per contest, advance = entries per contest that move on
+  # (the last round has no advance). payouts: round -> [[from place, to place, prize], ...] by
+  # that round's standings within its contest. entry_fee scales the reported return.
+  # VERIFY: copy each tournament's numbers from its DK contest details page.
+  tournaments:
+    - id: millionaire
+      label: "Playoff Millionaire ($25)"
+      verified: false            # structure from VegasInsider (2026-12-14) and the 2025-26 contest; prizes are placeholders
+      entry_fee: 25
+      rounds:
+        - {contest_size: 6, advance: 1}
+        - {contest_size: 6, advance: 1}
+        - {contest_size: 6, advance: 1}
+        - {contest_size: 1089}
+      payouts:
+        # placeholder curve returning ~83% of fees: replace with DK's contest details
+        4: [[1, 1, 1000000], [2, 2, 300000], [3, 3, 150000], [4, 4, 100000], [5, 5, 75000],
+            [6, 10, 50000], [11, 20, 25000], [21, 50, 12500], [51, 100, 7500], [101, 250, 4000],
+            [251, 500, 2000], [501, 1089, 1500]]
+    - id: small
+      label: "Small tournament (example)"
+      verified: false            # example of a flatter tournament (returns ~83% of fees): replace with a real one
+      entry_fee: 5
+      rounds:
+        - {contest_size: 6, advance: 1}
+        - {contest_size: 6, advance: 1}
+        - {contest_size: 6, advance: 1}
+        - {contest_size: 50}
+      payouts:
+        3: [[2, 2, 60]]
+        4: [[1, 1, 15000], [2, 2, 8000], [3, 3, 5000], [4, 5, 2500], [6, 10, 1000], [11, 20, 400]]

@@ -89,3 +89,6 @@ ul.info { margin: 0 12px; padding-left: 18px; font-size: 13px; line-height: 1.5;
 .tierline { list-style: none; padding: 6px 12px 2px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--dim); border-top: 1px solid var(--line, #2a2f3a); margin-top: 4px; }
 .tierline:first-child { border-top: 0; margin-top: 0; }
 #dkCsvWhy { color: var(--warn); font-size: 12px; }
+table.teams { border-collapse: collapse; font-size: 13px; margin: 6px 0 10px; }
+table.teams th, table.teams td { padding: 3px 7px; text-align: right; border-bottom: 1px solid #262a33; }
+table.teams th:first-child, table.teams td:first-child { text-align: left; }

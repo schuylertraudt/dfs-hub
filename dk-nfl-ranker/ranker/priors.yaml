@@ -139,3 +139,43 @@ autopick:
     - {name: adp, order: adp, sd: 2.0, slope: 0.25, weight: 1.0}
     - {name: projection, order: projection, sd: 2.0, slope: 0.25, weight: 1.0, weight_real_adp: 0.5}
     - {name: adp_tight, order: adp, sd: 1.0, slope: 0.10, weight: 1.0}
+
+# --- Playoff best ball (ranker.playoffs, bracket.py, futures.py) -------------------------
+playoffs:
+  futures_refresh_h: 12    # reuse saved team futures younger than this (4 BettingPros calls a fetch)
+  min_p_make: 0.005        # players on teams less likely than this to make the playoffs are left out
+  margin_sd: 13.5          # points: sd of a game's margin around the rating difference
+  home_edge: 1.5           # points to the home team (higher seed); Super Bowl neutral
+  offense_margin_corr: 0.85   # how much of the margin noise is the two offenses' factors (see bracket.py)
+  game_total: 44           # league playoff game total, points: a team's mean = game_total / 2 + edge / 2
+  mean_mult_clamp: [0.8, 1.2]  # per-game player mean multiplier vs this week's matchup
+  # Player latent per game = a x team offense factor + b x team passing factor + rest own noise.
+  loadings: {QB: [0.55, 0.35], RB: [0.45, 0.0], WR: [0.3, 0.25], TE: [0.3, 0.2]}
+  # Chance a player misses the whole postseason, by this week's designation (drawn once per sim),
+  # plus game_miss per game for everyone.
+  miss: {IR: 0.9, PUP: 0.9, SUSP: 0.9, O: 0.5, D: 0.3, Q: 0.05, NONE: 0.0}
+  game_miss: 0.03
+  n_sims: 4000
+  n_publish: 3000
+  score_grid_max: 320      # points: per-round roster scores are binned 0..this for opponents' distribution
+  score_smooth: 1.5        # points: Gaussian smoothing of that distribution
+  prize_cap_frac: 0.01     # optimize on prizes capped at the top-1%-of-final prize (variance); 0 = no cap
+  tail_quantile: 0.98      # above this weighted quantile the distribution is an exponential tail
+                           # (0.98: the field's own simulated return matches the prize pool, see scorecard field_check)
+  tail_min_scale: 2.0      # points: floor on that tail's scale
+  base_cache_weeks: 4      # a player without a projection this week (bye in Wild Card week, short
+                           # injury) uses his latest projection from this many weeks back
+  autopick:                # overrides of autopick.* for playoff lists
+    threshold_pods: 300
+    drafts_per_slot: 30
+    test_drafts_per_slot: 20
+    time_budget_s: 150
+    search_reach_quantile: 0.97   # moves only within the list depth that 97% of my picks come from
+    tiers: {kappa: 0.4, sims: 600, rosters: 100}
+    # Playoff drafters stack teams (every guide says to). stack = board positions a teammate
+    # already on the roster is worth when picking (autopick.Engine): 6 moves a QB's receiver
+    # up about one round in a 6-team pod.
+    fields:
+      - {name: adp, order: adp, sd: 2.0, slope: 0.25, weight: 1.0, stack: 6}
+      - {name: projection, order: projection, sd: 2.0, slope: 0.25, weight: 1.0, weight_real_adp: 0.5, stack: 6}
+      - {name: adp_heavy_stack, order: adp, sd: 2.0, slope: 0.25, weight: 1.0, stack: 12}

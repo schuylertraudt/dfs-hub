@@ -11,3 +11,5 @@ data/trigger_state.*
 data/bp_calls.*
 data/settings.json*
 data/adp/
+data/futures/
+data/playoff/

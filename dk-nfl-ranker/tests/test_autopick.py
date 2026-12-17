@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from ranker.autopick import (Engine, Scorer, ListState, affected, boards_for, build_list, evaluate, field_models,
-                             list_from_rank, make_bank, moved, optimize, score, set_thresholds, settle,
+                             list_from_rank, make_bank, moved, optimize, score, draw_pods, HitObjective, settle,
                              value_order)
 from ranker.config import load_priors
 from ranker.contest import load_contest
@@ -41,9 +41,10 @@ def _bank(pool, P, adp, per_slot=3, seed=1):
     eng = Engine(pool, BR)
     fields = field_models(pool, P, BR, FIELDS, adp)
     rng = np.random.default_rng(seed)
-    set_thresholds(eng, fields, P, pool["position"].to_numpy(), BR, 40, rng)
+    obj = HitObjective(P, pool["position"].to_numpy(), BR, 5.0)
+    obj.fit(fields, draw_pods(eng, fields, BR, 40, rng))
     bank = make_bank(fields, BR, per_slot, rng)
-    sc = Scorer(P, pool["position"].to_numpy(), BR, fields, np.arange(P.shape[0]), 5.0)
+    sc = Scorer(obj, BR, np.arange(P.shape[0]))
     return eng, fields, bank, sc
 
 

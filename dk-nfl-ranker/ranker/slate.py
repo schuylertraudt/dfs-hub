@@ -5,6 +5,7 @@
     primetime - night games kicking off 19:00 ET or later (TNF, SNF, MNF)
     full   - every game of the week
     game   - one slate per game (single-game / showdown)
+    playoffs - the NFL playoffs (playoff best ball; built by ranker.playoffs, not here)
 
 A slate locks at its first kickoff; builds after lock must not publish it.
 """
@@ -18,8 +19,8 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 ET = ZoneInfo("America/New_York")
-SLATES = {"main", "primetime", "sunday", "full", "game"}
-LABELS = {"main": "Main", "primetime": "Primetime", "sunday": "Sunday", "full": "Full week"}
+SLATES = {"main", "primetime", "sunday", "full", "game", "playoffs"}
+LABELS = {"main": "Main", "primetime": "Primetime", "sunday": "Sunday", "full": "Full week", "playoffs": "Playoffs"}
 
 
 @dataclass
@@ -60,6 +61,8 @@ def build_slates(games: list[dict], kinds) -> tuple[list[Slate], list[str]]:
     g = pd.DataFrame(games).dropna(subset=["kickoff_ts"])
     out, warnings = [], []
     for kind in kinds:
+        if kind == "playoffs":
+            continue
         if kind == "game":
             seen = set()
             for _, r in g.sort_values("kickoff_ts").iterrows():

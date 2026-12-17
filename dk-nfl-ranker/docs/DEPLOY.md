@@ -171,6 +171,8 @@ Then open `https://dfshub.capitaltechnologies.net/` on your phone and log in. Ad
 | Add another user | `sudo htpasswd -B /etc/nginx/dk-nfl-ranker.htpasswd otheruser` |
 | Replace the API key | `sudo -u dkr nano /opt/dk-nfl-ranker/.env`, then run a forced build. |
 | Pause scheduled builds | `sudo crontab -u dkr -r`. Rerun `setup.sh` to restore. |
+| Playoff seeds (after Week 18) | Set `playoffs.seeds` in `dk-nfl-ranker/contests/dk_playoff_best_ball.yaml` in the repo (`{BUF: 1, KC: 2, ...}`, all 14 teams), deploy, then **Rebuild now**. A change made under `/opt` is overwritten by the next deploy. |
+| Playoff tournament prizes | Set `tournaments` in the same file from DK's contest details and `verified: true`, deploy, then **Rebuild now**. |
 | Certificate renewal | Automatic (certbot's systemd timer). Check with `sudo certbot renew --dry-run`. |
 
 Schedule (US Eastern, DST handled): Wed 18:00, Thu 16:00, Fri 20:00, Sun 09:00, Sun 11:00.

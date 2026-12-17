@@ -9,6 +9,9 @@
 
 The build publishes the default combination; ranker.variants precomputes the others and the
 site switches between them in the browser (no rebuild).
+
+Playoff best ball has its own pair (playoff_schema): tournament (contests/dk_playoff_best_ball.yaml,
+the list is optimized for its contest sizes and prizes) and volatility as above.
 """
 
 from __future__ import annotations
@@ -44,3 +47,14 @@ def apply(priors: dict, s: dict) -> dict:
 
 def describe(s: dict) -> dict:
     return {k: {"value": s[k], "label": SCHEMA[k]["options"][s[k]]} for k in SCHEMA}
+
+
+def playoff_schema(tournaments) -> dict:
+    """Settings of playoff best ball lists, in key order (tournament first)."""
+    return {"tournament": {"default": tournaments[0].id, "label": "Tournament",
+                           "options": {t.id: t.label for t in tournaments}},
+            "volatility": {**SCHEMA["volatility"], "label": "Volatility (expert disagreement)"}}
+
+
+def playoff_key(tournament: str, volatility: str) -> str:
+    return f"{tournament}.{volatility}"

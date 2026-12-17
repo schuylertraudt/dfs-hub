@@ -32,6 +32,7 @@ from .contest import Contest
 from .field import roster_scores, snake_picks
 
 BIG = 1 << 30
+STACK_WINDOW = 12
 
 
 # --------------------------------------------------------------------------- #
@@ -63,10 +64,13 @@ class Engine:
             self._feas[counts] = r
         return r
 
-    def run(self, boards: np.ndarray, me: int = -1, L: np.ndarray | None = None, record: bool = True):
+    def run(self, boards: np.ndarray, me: int = -1, L: np.ndarray | None = None, record: bool = True,
+            stack: float = 0.0):
         """boards: (P, N) player indices in each drafter's preference order (row `me` unused).
         L: my list (player indices, best first). Returns (rosters (P, R), my choices (rounds,),
-        my legal-and-available masks (rounds, N) or None)."""
+        my legal-and-available masks (rounds, N) or None).
+        stack > 0: field drafters stack. Among the first STACK_WINDOW legal players left on their
+        board they take the lowest (board position - stack x teammates already on their roster)."""
         c, Q, N, P, R = self.c, self.Q, self.N, self.c.pod_size, self.c.roster_size
         pos, team, ded = self.pos, self.team, self.ded
         taken = np.zeros(N, bool)
@@ -74,6 +78,7 @@ class Engine:
         counts = [[0] * Q for _ in range(P)]
         need = [int(ded[q]) * P for q in range(Q)]       # sum over drafters of unfilled dedicated slots
         tsets = [set() for _ in range(P)]
+        tcount = [dict() for _ in range(P)]
         n_have = [0] * P
         ptr = [0] * P
         rosters = np.full((P, R), -1, int)
@@ -111,12 +116,22 @@ class Engine:
                     while k < N and taken[b[k]]:
                         k += 1
                     ptr[d] = k
+                    best, seen = None, 0
                     while k < N:
                         i = b[k]
                         if not taken[i] and ok[pos[i]] and (not tight or team[i] not in tsets[d]):
-                            chosen = int(i)
-                            break
+                            if stack <= 0:
+                                chosen = int(i)
+                                break
+                            e = k - stack * tcount[d].get(team[i], 0)
+                            if best is None or e < best[0]:
+                                best = (e, int(i))
+                            seen += 1
+                            if seen >= STACK_WINDOW:
+                                break
                         k += 1
+                    if best is not None:
+                        chosen = best[1]
                 if chosen < 0:
                     continue
                 q = pos[chosen]
@@ -126,6 +141,7 @@ class Engine:
                     need[q] -= 1
                 cd[q] += 1
                 tsets[d].add(team[chosen])
+                tcount[d][team[chosen]] = tcount[d].get(team[chosen], 0) + 1
                 rosters[d, n_have[d]] = chosen
                 n_have[d] += 1
         return rosters, mine, masks
@@ -173,6 +189,7 @@ class FieldModel:
     sd_a: float
     sd_b: float
     weight: float = 1.0
+    stack: float = 0.0                   # board positions a rostered teammate is worth (Engine.run)
     T: np.ndarray | None = None          # (S,) per-sim cutoff
     threshold_mean: float = 0.0
 
@@ -184,10 +201,11 @@ class DraftBank:
     slot: np.ndarray
     boards: list
     w: np.ndarray                        # weight of each draft in J (sums to 1)
+    stack: np.ndarray | None = None      # per draft: its field model's stacking bonus
 
 
 def make_bank(fields: list[FieldModel], contest: Contest, per_slot: int, rng: np.random.Generator) -> DraftBank:
-    fid, slot, boards, w = [], [], [], []
+    fid, slot, boards, w, stk = [], [], [], [], []
     wsum = sum(f.weight for f in fields)
     for k, f in enumerate(fields):
         for s in range(contest.pod_size):
@@ -196,34 +214,60 @@ def make_bank(fields: list[FieldModel], contest: Contest, per_slot: int, rng: np
                 slot.append(s)
                 boards.append(boards_for(f.adp, f.sd_a, f.sd_b, contest.pod_size, rng))
                 w.append(f.weight / wsum / (contest.pod_size * per_slot))
-    return DraftBank(np.array(fid), np.array(slot), boards, np.array(w))
+                stk.append(f.stack)
+    return DraftBank(np.array(fid), np.array(slot), boards, np.array(w), np.array(stk, float))
+
+
+class HitObjective:
+    """Battle Royale: soft P(top X%) per sim, Phi((best_ball(roster, s) - T_f[s]) / h), with T_f the
+    field model's own cutoff (set in fit, from its simulated pods)."""
+
+    label = "P(top 1%)"
+
+    def __init__(self, points: np.ndarray, positions: np.ndarray, contest: Contest, softness: float):
+        self.points, self.pos, self.c, self.h = points, positions, contest, softness
+        self.T = None
+
+    def fit(self, fields: list, pods: dict) -> None:
+        for f in fields:
+            ros = pods[f.name]
+            full = ros[(ros >= 0).sum(1) == self.c.roster_size]
+            sc = roster_scores(self.points, full, self.pos, self.c)
+            f.T = np.quantile(sc, 1.0 - self.c.target_percentile, axis=1).astype(np.float32)
+            f.threshold_mean = float(f.T.mean())
+        self.T = np.stack([f.T for f in fields], 0)               # (F, S)
+
+    def sim_values(self, rosters: np.ndarray, sims: np.ndarray) -> np.ndarray:
+        """(F, len(sims), M) value per field model, sim and roster."""
+        sc = roster_scores(self.points[sims], rosters, self.pos, self.c)          # (S, M)
+        d = sc[None, :, :] - self.T[:, sims, None]
+        return ndtr(d / self.h) if self.h > 0 else (d >= 0).astype(float)
 
 
 class Scorer:
-    """Hit value of a roster under each field model, on a fixed set of sims. Cached."""
+    """Value of a roster under each field model, averaged over a fixed set of sims. Cached."""
 
-    def __init__(self, points: np.ndarray, positions: np.ndarray, contest: Contest, fields: list[FieldModel],
-                 sims: np.ndarray, softness: float):
-        self.P = points[sims]
-        self.pos = positions
+    def __init__(self, objective, contest: Contest, sims: np.ndarray):
+        self.obj = objective
         self.c = contest
-        self.T = np.stack([f.T[sims] for f in fields], 0)       # (F, S)
-        self.h = softness
+        self.sims = sims
         self.cache: dict = {}
 
     def hits(self, rosters: list[tuple]) -> np.ndarray:
-        """(M, F) soft hit probability per roster per field."""
+        """(M, F) value per roster per field."""
         new = [r for r in dict.fromkeys(rosters) if r not in self.cache]
         if new:
             arr = np.full((len(new), self.c.roster_size), -1, int)
             for j, r in enumerate(new):
                 arr[j, :len(r)] = r
-            sc = roster_scores(self.P, arr, self.pos, self.c)                    # (S, M)
+            v = self.obj.sim_values(arr, self.sims).mean(1)                     # (F, M)
             for j, r in enumerate(new):
-                d = (sc[:, j][None, :] - self.T) / self.h if self.h > 0 else None
-                v = ndtr(d).mean(1) if self.h > 0 else (sc[:, j][None, :] >= self.T).mean(1)
-                self.cache[r] = v
+                self.cache[r] = v[:, j]
         return np.array([self.cache[r] for r in rosters])
+
+
+def _stk(bank: DraftBank, d: int) -> float:
+    return float(bank.stack[d]) if bank.stack is not None else 0.0
 
 
 def roster_key(r: np.ndarray) -> tuple:
@@ -246,7 +290,7 @@ def evaluate(engine: Engine, bank: DraftBank, scorer: Scorer, L: np.ndarray, rec
     masks = np.zeros((D, rounds, N), bool) if record else None
     keys = []
     for d in range(D):
-        ros, mine, m = engine.run(bank.boards[d], int(bank.slot[d]), L, record)
+        ros, mine, m = engine.run(bank.boards[d], int(bank.slot[d]), L, record, _stk(bank, d))
         choices[d] = mine
         if record:
             masks[d] = m
@@ -290,8 +334,15 @@ def affected(state: ListState, a: int, b: int) -> np.ndarray:
     return np.nonzero(hit.any(1))[0]
 
 
+def list_reach(st: ListState, q: float = 1.0) -> int:
+    """Deepest list position my picks come from (q = 1) or its q-quantile over all my picks."""
+    r = st.rank[st.choices[st.choices >= 0]]
+    return int(r.max() if q >= 1 else np.quantile(r, q))
+
+
 def optimize(engine: Engine, bank: DraftBank, scorer: Scorer, L0: np.ndarray, steps=(1, 2, 3, 5, 8, 13, 21),
-             min_z: float = 2.0, max_passes: int = 6, time_budget_s: float = 300.0, log=None) -> tuple:
+             min_z: float = 2.0, max_passes: int = 6, time_budget_s: float = 300.0, log=None,
+             reach_q: float = 1.0) -> tuple:
     """Insertion local search from L0. Returns (final ListState, n accepted moves)."""
     import time
     t0 = time.time()
@@ -302,7 +353,7 @@ def optimize(engine: Engine, bank: DraftBank, scorer: Scorer, L0: np.ndarray, st
     for pas in range(max_passes):
         improved = 0
         # only players I can actually reach matter: the deepest list position I ever pick from
-        reach = int(st.rank[st.choices[st.choices >= 0]].max()) + 6
+        reach = list_reach(st, reach_q) + 6
         reach = min(reach, engine.N - 1)
         for a0 in range(reach + 1):
             if time.time() - t0 > time_budget_s:
@@ -320,7 +371,7 @@ def optimize(engine: Engine, bank: DraftBank, scorer: Scorer, L0: np.ndarray, st
                     L1 = moved(st.L, a, b)
                     new = []
                     for d in aff:
-                        ros, mine, m = engine.run(bank.boards[d], int(bank.slot[d]), L1, True)
+                        ros, mine, m = engine.run(bank.boards[d], int(bank.slot[d]), L1, True, _stk(bank, d))
                         new.append((d, roster_key(ros[bank.slot[d]]), mine, m))
                     hv = scorer.hits([n[1] for n in new])
                     nv = hv[np.arange(len(new)), bank.fid[aff]]
@@ -350,16 +401,15 @@ def optimize(engine: Engine, bank: DraftBank, scorer: Scorer, L0: np.ndarray, st
     return st, accepted
 
 
-def player_values(points: np.ndarray, pool: pd.DataFrame, contest: Contest, fields: list, pods: dict,
-                  players: np.ndarray, softness: float, rng: np.random.Generator,
+def player_values(objective, pool: pd.DataFrame, contest: Contest, fields: list, pods: dict, mean: np.ndarray,
+                  n_total_sims: int, players: np.ndarray, rng: np.random.Generator,
                   n_sims: int = 2000, n_rosters: int = 200) -> np.ndarray:
-    """Per player, what he adds to a roster's chance of reaching the target: over simulated field
-    rosters that hold him, the soft hit rate minus the same roster with his position's replacement
-    player (the field-ADP replacement level) in his place. Weighted over field models; in hit-rate
-    units. Players not in `players` get 0."""
+    """Per player, what he adds to a roster's objective value: over simulated field rosters that
+    hold him, the value minus the same roster with his position's replacement player (the
+    field-ADP replacement level, by `mean`) in his place. Weighted over field models; in the
+    objective's units. Players not in `players` get 0."""
     from .field import replacement_counts
     pos = pool["position"].to_numpy()
-    mean = points.mean(0)
     live = pool["p_play"].to_numpy() > 0
     repl = {}
     by_pos = {}
@@ -370,14 +420,12 @@ def player_values(points: np.ndarray, pool: pd.DataFrame, contest: Contest, fiel
     for q, idx in by_pos.items():
         if len(idx):
             repl[q] = int(idx[min(rn[q], len(idx) - 1)])
-    sims = rng.choice(points.shape[0], min(n_sims, points.shape[0]), replace=False)
-    Ps = points[sims]
+    sims = np.sort(rng.choice(n_total_sims, min(n_sims, n_total_sims), replace=False))
     v = np.zeros(len(pool))
     wsum = sum(f.weight for f in fields)
-    for f in fields:
+    for k, f in enumerate(fields):
         ros = pods[f.name]
         ros = ros[(ros >= 0).sum(1) == contest.roster_size]
-        T = f.T[sims][:, None]
         for i in players:
             if pos[i] not in repl or i == repl[pos[i]]:
                 continue
@@ -387,9 +435,9 @@ def player_values(points: np.ndarray, pool: pd.DataFrame, contest: Contest, fiel
             if len(rows) > n_rosters:
                 rows = rows[rng.choice(len(rows), n_rosters, replace=False)]
             alt = np.where(rows == i, repl[pos[i]], rows)
-            a = roster_scores(Ps, rows, pos, contest)
-            b = roster_scores(Ps, alt, pos, contest)
-            v[i] += f.weight / wsum * float((ndtr((a - T) / softness) - ndtr((b - T) / softness)).mean())
+            a = objective.sim_values(rows, sims)[k]
+            b = objective.sim_values(alt, sims)[k]
+            v[i] += f.weight / wsum * float((a - b).mean())
     return v
 
 
@@ -474,7 +522,7 @@ def field_models(pool: pd.DataFrame, points: np.ndarray, contest: Contest, cfg: 
         adp = field_adp if f["order"] in ("adp", "ecr") else proj_adp
         w = float(f.get("weight_real_adp", f.get("weight", 1.0)) if real_adp else f.get("weight", 1.0))
         if w > 0:
-            out.append(FieldModel(f["name"], adp, float(f["sd"]), float(f["slope"]), w))
+            out.append(FieldModel(f["name"], adp, float(f["sd"]), float(f["slope"]), w, float(f.get("stack", 0.0))))
     return out
 
 
@@ -489,20 +537,12 @@ def field_thresholds(pods: dict, points: np.ndarray, positions: np.ndarray, cont
     return np.mean(out, axis=0).astype(np.float32)
 
 
-def set_thresholds(engine: Engine, fields: list[FieldModel], points: np.ndarray, positions: np.ndarray,
-                   contest: Contest, n_pods: int, rng: np.random.Generator) -> dict:
-    """Per field model: simulate n_pods pods, T[s] = top-1% cutoff of its full rosters in sim s.
-    Also returns each field's pods (for draft rates)."""
-    pods = {}
-    for f in fields:
-        ros = np.vstack([engine.run(boards_for(f.adp, f.sd_a, f.sd_b, contest.pod_size, rng), record=False)[0]
-                         for _ in range(n_pods)])
-        full = ros[(ros >= 0).sum(1) == contest.roster_size]
-        sc = roster_scores(points, full, positions, contest)
-        f.T = np.quantile(sc, 1.0 - contest.target_percentile, axis=1).astype(np.float32)
-        f.threshold_mean = float(f.T.mean())
-        pods[f.name] = ros
-    return pods
+def draw_pods(engine: Engine, fields: list[FieldModel], contest: Contest, n_pods: int,
+              rng: np.random.Generator) -> dict:
+    """Per field model: n_pods simulated pods (rows of pool indices, pod_size rows per pod)."""
+    return {f.name: np.vstack([engine.run(boards_for(f.adp, f.sd_a, f.sd_b, contest.pod_size, rng), record=False,
+                                          stack=f.stack)[0]
+                               for _ in range(n_pods)]) for f in fields}
 
 
 @dataclass
@@ -527,8 +567,12 @@ def roster_profile(keys: list, positions: np.ndarray, contest: Contest) -> dict:
 
 
 def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_adp: np.ndarray, cfg: dict,
-               seed: int, prev_list: list | None = None, log=None, real_adp: bool = False) -> AutopickResult:
-    """cfg = priors['autopick']. prev_list: last published order (pool row indices, best first)."""
+               seed: int, prev_list: list | None = None, log=None, real_adp: bool = False,
+               objective=None) -> AutopickResult:
+    """cfg = priors['autopick']. prev_list: last published order (pool row indices, best first).
+    points: (S, N) sims, used for the baseline orders, replacement levels and reporting.
+    objective: what a roster is worth per sim (HitObjective, the default, or e.g.
+    playoffs.TournamentObjective); its sims must be aligned with `points`."""
     import time
     t0 = time.time()
     rng = np.random.default_rng(seed)
@@ -536,12 +580,14 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_a
     S, N = points.shape
     engine = Engine(pool, contest)
     fields = field_models(pool, points, contest, cfg["fields"], field_adp, real_adp)
-    pods = set_thresholds(engine, fields, points, positions, contest, int(cfg["threshold_pods"]), rng)
+    pods = draw_pods(engine, fields, contest, int(cfg["threshold_pods"]), rng)
+    if objective is None:
+        objective = HitObjective(points, positions, contest, float(cfg["hit_softness"]))
+    objective.fit(fields, pods)
     perm = rng.permutation(S)
     train_s, test_s = np.sort(perm[: S // 2]), np.sort(perm[S // 2:])
-    h = float(cfg["hit_softness"])
-    sc_tr = Scorer(points, positions, contest, fields, train_s, h)
-    sc_te = Scorer(points, positions, contest, fields, test_s, h)
+    sc_tr = Scorer(objective, contest, train_s)
+    sc_te = Scorer(objective, contest, test_s)
     bank_tr = make_bank(fields, contest, int(cfg["drafts_per_slot"]), rng)
     bank_te = make_bank(fields, contest, int(cfg["test_drafts_per_slot"]), rng)
 
@@ -561,9 +607,11 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_a
     if log:
         log("baselines (train): " + ", ".join(f"{k} {score(v, bank_tr) * 100:.3f}%" for k, v in base_tr.items())
             + f"; start from {start}")
+    rq = float(cfg.get("search_reach_quantile", 1.0))
     st, n_moves = optimize(engine, bank_tr, sc_tr, bases[start], min_z=float(cfg["min_z"]),
-                           max_passes=int(cfg["max_passes"]), time_budget_s=float(cfg["time_budget_s"]), log=log)
-    reach = min(int(st.rank[st.choices[st.choices >= 0]].max()) + 6, N - 1)
+                           max_passes=int(cfg["max_passes"]), time_budget_s=float(cfg["time_budget_s"]), log=log,
+                           reach_q=rq)
+    reach = min(list_reach(st) + 6, N - 1)          # settle must leave every pick unchanged
     j_before = score(st, bank_tr)
     n_settle = settle(st, field_adp, reach)
     assert abs(score(st, bank_tr) - j_before) < 1e-12
@@ -610,9 +658,10 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_a
         drafted_by_field[r[r >= 0]] += 1
     # tiers: players of similar value along the list (to the deepest pick it makes)
     t1 = time.time()
-    reach_te = int(rank[fin.choices[fin.choices >= 0]].max()) - 1
+    ch = rank[fin.choices[fin.choices >= 0]]
+    reach_te = int(ch.max() if rq >= 1 else np.quantile(ch, rq)) - 1
     tcfg = cfg.get("tiers", {})
-    value = player_values(points, pool, contest, fields, pods, L[:reach_te + 1], h, rng,
+    value = player_values(objective, pool, contest, fields, pods, points.mean(0), S, L[:reach_te + 1], rng,
                           int(tcfg.get("sims", 2000)), int(tcfg.get("rosters", 200)))
     tier, pos_tier = list_tiers(L, value, positions, reach_te, float(tcfg.get("kappa", 0.4)))
     if log:
@@ -648,5 +697,7 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_a
             arr[j, :len(r)] = r
         card["held_out"][k]["mean_points"] = round(float(roster_scores(pts_te, arr, positions, contest).mean()), 2)
         card["held_out"][k]["rosters"] = roster_profile(v.rosters, positions, contest)
-    T_mean = np.mean([f.T for f in fields], axis=0).astype(np.float32)
+        if hasattr(objective, "report"):
+            card["held_out"][k]["report"] = objective.report(arr, test_s)
+    T_mean = np.mean([f.T for f in fields], axis=0).astype(np.float32) if fields[0].T is not None else None
     return AutopickResult(L, use, table, card, fields, T_mean, pods)

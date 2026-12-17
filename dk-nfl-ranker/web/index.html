@@ -57,10 +57,15 @@
       <summary class="small">Ranking settings: <span id="setActive" class="d"></span></summary>
       <div id="setForm" class="setform"></div>
       <p id="setMsg" class="hint"></p>
-      <p class="hint">Optimize for: the finish the list is built to reach. Top 1% favors ceiling; top 50% is close to ranking by projection. Volatility: how much expert disagreement widens a RB/WR/TE's range. Changes apply instantly, to every slate, in this browser; the Live draft tab follows the volatility and injury choices.</p>
+      <p id="setHintPO" class="hint" hidden>Tournament: the contest sizes and prizes the list is optimized for (expected prize). Volatility: how much expert disagreement widens a RB/WR/TE's range. Changes apply instantly, in this browser.</p>
+      <p id="setHintBR" class="hint">Optimize for: the finish the list is built to reach. Top 1% favors ceiling; top 50% is close to ranking by projection. Volatility: how much expert disagreement widens a RB/WR/TE's range. Changes apply instantly, to every slate, in this browser; the Live draft tab follows the volatility and injury choices.</p>
     </details>
-        <h3>Reading the list</h3>
-    <p class="hint">Take the highest-ranked player still available. Stacking is not counted in the pre-rank; the Live draft tab adds it for the roster you have. Tier lines group players of similar value (what each adds to a roster's chance of reaching the top finish, against a replacement-level player at his position); "WR T2" is his tier among WRs. "auto 35% @12": drafting top-down from this list takes him in 35% of simulated drafts, around pick 12.</p>
+    <details id="teams" hidden><summary class="small">Teams: playoff odds (simulated from betting futures)</summary>
+      <table class="teams"><thead><tr><th>Team</th><th>Rec</th><th>In</th><th>Bye</th><th>Games</th><th>SB</th><th>Wins SB</th></tr></thead><tbody id="teamsBody"></tbody></table>
+    </details>
+    <h3>Reading the list</h3>
+    <p id="readPO" class="hint" hidden>Playoff best ball. Take the highest-ranked player still available; the list already weighs stacks and byes for the tournament selected under Ranking settings. "SF in 100% bye 89% 2.1g": his team makes the playoffs 100% of the time, has the first-round bye in 89% (scores 0 in the Wild Card round) and plays 2.1 games on average. Points are expected totals over the whole playoffs. Tier lines group players of similar value (what each adds to a roster's expected prize). The Live draft tab is not available for playoff best ball.</p>
+    <p id="readBR" class="hint">Take the highest-ranked player still available. Stacking is not counted in the pre-rank; the Live draft tab adds it for the roster you have. Tier lines group players of similar value (what each adds to a roster's chance of reaching the top finish, against a replacement-level player at his position); "WR T2" is his tier among WRs. "auto 35% @12": drafting top-down from this list takes him in 35% of simulated drafts, around pick 12.</p>
     <p id="foot" class="hint"></p>
   </section>
 </main>

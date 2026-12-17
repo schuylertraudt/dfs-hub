@@ -49,6 +49,7 @@ The BettingPros key allows 100 calls a day. One full fetch takes about 35 calls:
 - **Reuse.** If this week's last fetched lines are under 90 minutes old (`market.bp_min_refresh_min`), the build copies them into the new snapshot instead of fetching.
 - **Budget.** Every HTTP attempt is logged to `data/bp_calls.json`. A fetch starts only if the rolling 24-hour count leaves room for a full fetch, sized by the last fetch's call count, with 5 calls held back (`bp_daily_limit`, `bp_reserve`). A fetch that hits the limit or fails part-way stops, and the build reuses the last fetched lines. A 429 is not retried.
 - **Visibility.** The build warns when the lines it used are over 12 h old. The rebuild bar shows calls used in the last 24 h.
+- **Playoff futures.** 4 calls per fetch, at most once per 12 h.
 - **Schedule cost.** The five scheduled builds cost about 35 calls each. Sunday's two builds use about 70, which leaves room for one manual rebuild with fresh lines; later ones reuse lines.
 
 ## DraftKings ADP (optional, recommended)
@@ -135,6 +136,26 @@ Local preview: `python -m scripts.dev_server --port 8000`, then open `http://127
 - **Measured (Chromium, 390x844), main slate (339 players x 5000 sims):**
   - Sims load in 0.8-0.9 s from localhost; the gzipped `sims.bin` is 1.95 MB.
   - Tap-to-render takes 50-157 ms with the CPU throttled 4x (one outlier at 212 ms in 48 taps).
+
+## Playoff Best Ball
+DK NFL Playoff Best Ball is published as its own slate (`playoffs`) next to the Battle Royale slates. The rules are in `contests/dk_playoff_best_ball.yaml` (from DK's rules page): 12 picks in 6-player pods; QB, RB, WR, WR, TE, FLEX plus 6 bench; at most 3 QB and 3 TE; 2 NFL teams minimum; full PPR. The tournament has 4 rounds (Wild Card, Divisional, Conference, Super Bowl). Each round is scored on its own, and a set number of entries per contest advance.
+
+**Runs with the regular build.** `ranker.build` (default contest, no `--slate`) runs `ranker.playoffs` after the Battle Royale slates on the same ingest. A playoff failure logs an error and leaves the BR slates published. `--no-playoffs` skips it. Standalone: `python -m ranker.playoffs [--from-snapshot DIR] [--tournament millionaire] [--allow-locked]`. The slate builds from `playoffs.start_utc` until `playoffs.lock_utc` (the first Wild Card kickoff) in the contest file.
+
+**Team futures.** `ranker/futures.py` pulls BettingPros team futures: Super Bowl, conference, division and make-playoffs markets (4 calls). The result is saved to `data/futures/<UTC>.json` and reused for 12 h (`playoffs.futures_refresh_h`), or when the daily budget is short, or when a fetch fails. Each market is de-vigged. The markets are made consistent: P(make) >= P(division), P(make) >= P(conference), and 3 wild cards per conference.
+
+**Bracket** (`ranker/bracket.py`). Each sim draws the 7 seeds per conference from the futures (division winners first, then wild cards by fitted weights) and plays the bracket: 2v7, 3v6, 4v5, with the 1 seed playing the lowest remaining seed. The higher seed is at home, and the Super Bowl is neutral. Team ratings are fitted so the simulated P(win conference) matches the market (max error printed in the build log).
+- After Week 18, enter the real seeds under `playoffs.seeds` in the contest file (`{BUF: 1, KC: 2, ...}`, team code -> seed, all 14 teams). The bracket then uses them instead of the futures.
+
+**Player points per round** (`ranker/playoffs.py`). 0 when the team doesn't play that round. Otherwise the player's weekly projection is rescaled by the team's implied points in the simulated game against this week's implied points (clamped to 0.8-1.2). The draw is correlated with the team's offense and passing factors, which are correlated with the game margin: a QB's big game and his team's win go together. A player is unavailable for the whole postseason with a probability set by his current injury designation (`playoffs.miss`).
+
+**Objective.** The list maximizes expected return: expected prize / entry fee. For each sim and round, the score needed to advance comes from the simulated field's scores. With `a` of `k` entries advancing, P(advance) = P(at least k - a of k-1 field entries score lower). The final round pays by placement in the final contest. The field drafts from DK's ADP (upload the playoff pre-draft rankings CSV on the slate's Info tab) and stacks teammates: its models give a bonus to a player whose team it already holds within its last 12 picks.
+- **Capped prizes while optimizing.** The search and the held-out check use each prize capped at the prize for the top 1% of the final (`playoffs.prize_cap_frac`; $25,000 in the placeholder Millionaire curve). Uncapped, a few simulated $1M-$100k finishes decided the objective: a list scored 3.2x the fee in training and 1.2x on held-out sims, and lost to ADP order. Capped, the optimized list beat ADP order on held-out sims under both measures. The Info tab shows both numbers.
+- **Build time.** About 4 minutes for the default tournament (4,000 sims, 300 pods per field model, 150 s search, about 60 s for tiers). The other tournaments and volatility choices are computed by `ranker.variants` afterwards.
+- `contests/dk_playoff_best_ball.yaml` -> `tournaments`: entry fee, contest size and advancers per round, final contest size and payouts. **The values shipped are placeholders** (`verified: false`) and carry a warning until replaced with the numbers from DK's contest details. Add any tournament with the same fields; each gets its own list.
+- Settings for the playoff slate: **Tournament** and **Volatility**. The other lists are computed by `ranker.variants` like the BR settings.
+- The Info tab shows the tournament, the draft test (expected return and P(reach each round) for the list and the field-order baselines) and a teams table (P(make), P(bye), expected games, P(win SB), market vs simulated).
+- The Live draft tab is not available for this slate.
 
 ## Phase 6: deployment
 

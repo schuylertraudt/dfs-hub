@@ -13,6 +13,7 @@ every published slate of the week gets a freshness warning.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import sys
 import time
@@ -74,13 +75,15 @@ def deviations(df: pd.DataFrame, n: int = 12) -> list[dict]:
             for _, r in d.iterrows()]
 
 
-def real_adp(pool: pd.DataFrame, slate, adp_file, model_adp: np.ndarray, warnings: list) -> tuple:
+def real_adp(pool: pd.DataFrame, slate, adp_file, model_adp: np.ndarray, warnings: list,
+             max_age_s: float | None = 6.5 * 86400) -> tuple:
     """(field ADP rank, DK ADP values, DK rows per pool player, DK frame, info) from an uploaded DK
-    file, or None when there is none or it does not fit this slate (stale or another slate)."""
+    file, or None when there is none or it does not fit this slate (stale or another slate).
+    max_age_s: how long before lock the file may have been uploaded (None: any time)."""
     if adp_file is None:
         return None
     dk, info = adp_file
-    age_ok = slate.lock_ts is None or info.get("uploaded_ts", 0) >= slate.lock_ts - 6.5 * 86400
+    age_ok = slate.lock_ts is None or max_age_s is None or info.get("uploaded_ts", 0) >= slate.lock_ts - max_age_s
     rows = dk_adp.match(dk, pool)
     with_adp = dk.index[dk["ADP"].notna()]
     covered = float(pd.Series(with_adp).isin(rows.dropna().astype(int)).mean())
@@ -188,7 +191,9 @@ def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dic
 
 def run(season=None, week=None, from_snapshot=None, contest_name="dk_battle_royale", slates=None,
         out_root: Path | None = None, allow_locked=False, now: datetime | None = None,
-        priors: dict | None = None, data_dir: Path | None = None) -> list[str]:
+        priors: dict | None = None, data_dir: Path | None = None, ingested=None,
+        keep: dict | None = None) -> list[str]:
+    """`ingested` reuses an earlier ingest; `keep`, if given, receives this run's ingest under "ingested"."""
     contest = load_contest(contest_name)
     out_root = Path(out_root or ROOT / "out")
     data_dir = Path(data_dir or ROOT / "data")
@@ -196,7 +201,9 @@ def run(season=None, week=None, from_snapshot=None, contest_name="dk_battle_roya
     st = settings_mod.defaults()
     priors = settings_mod.apply(priors or load_priors(), st)
     now = now or datetime.now(timezone.utc)
-    full, norm_meta, _snap = ingest(season, week, from_snapshot, priors)
+    full, norm_meta, _snap = ingested or ingest(season, week, from_snapshot, priors)
+    if keep is not None:
+        keep["ingested"] = (full, copy.deepcopy(norm_meta), _snap)
     built, sl_list, warns = [], *build_slates(norm_meta["games"], slates or contest.slates)
     norm_meta.setdefault("warnings", []).extend(warns)
     for sl in sl_list:
@@ -239,13 +246,25 @@ def main(argv=None) -> int:
     ap.add_argument("--slate", action="append")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--allow-locked", action="store_true")
+    ap.add_argument("--no-playoffs", action="store_true", help="skip the playoff best ball build")
     a = ap.parse_args(argv)
     try:
-        run(a.season, a.week, a.from_snapshot, a.contest, a.slate, a.out, a.allow_locked)
+        keep: dict = {}
+        run(a.season, a.week, a.from_snapshot, a.contest, a.slate, a.out, a.allow_locked, keep=keep)
     except (FPError, IngestError) as e:
         touched = mark_stale(Path(a.out or ROOT / "out"), f"data refresh failed: {e}")
         print(f"build failed: {e}; kept last good builds, marked stale: {touched}", file=sys.stderr)
         return 2
+    if not a.no_playoffs and a.contest == "dk_battle_royale" and not a.slate:
+        # playoff best ball rides on the same snapshot while its draft window is open
+        from . import playoffs
+        try:
+            playoffs.run(out_root=a.out, ingested=keep.get("ingested"))
+        except Exception as e:          # noqa: BLE001 - Battle Royale is already published
+            import traceback
+            traceback.print_exc()
+            # Battle Royale is published: the run counts as a success; the playoffs slate keeps its last build
+            print(f"playoffs build failed: {type(e).__name__}: {e}", file=sys.stderr)
     return 0
 
 
