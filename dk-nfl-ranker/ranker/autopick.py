@@ -566,13 +566,26 @@ def roster_profile(keys: list, positions: np.ndarray, contest: Contest) -> dict:
     return out
 
 
+def demote(L: np.ndarray, dead: np.ndarray | None) -> np.ndarray:
+    """L with the `dead` players (bool per pool row) moved to the end, order otherwise kept."""
+    if dead is None or not dead.any():
+        return L
+    L = np.asarray(L)
+    return np.concatenate([L[~dead[L]], L[dead[L]]])
+
+
 def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_adp: np.ndarray, cfg: dict,
                seed: int, prev_list: list | None = None, log=None, real_adp: bool = False,
-               objective=None) -> AutopickResult:
+               objective=None, dead: np.ndarray | None = None) -> AutopickResult:
     """cfg = priors['autopick']. prev_list: last published order (pool row indices, best first).
     points: (S, N) sims, used for the baseline orders, replacement levels and reporting.
     objective: what a roster is worth per sim (HitObjective, the default, or e.g.
-    playoffs.TournamentObjective); its sims must be aligned with `points`."""
+    playoffs.TournamentObjective); its sims must be aligned with `points`.
+    dead: players with no value to the contest (bool per pool row, e.g. teams out of the
+    playoffs); they go last in every candidate list.
+    cfg.settle_order: "adp" (default) or "value" (projection value order), the order players the
+    list never chooses between are shown in. cfg.search_starts: optimize from the best N
+    baselines (train), each with the full time budget; the best result goes on."""
     import time
     t0 = time.time()
     rng = np.random.default_rng(seed)
@@ -602,21 +615,36 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_a
             if int(i) not in seen:
                 merged.insert(min(int(proj_rank[i]) - 1, len(merged)), int(i))
         bases["previous"] = np.array(merged)
+    bases = {k: demote(L, dead) for k, L in bases.items()}
     base_tr = {k: evaluate(engine, bank_tr, sc_tr, L, record=False) for k, L in bases.items()}
-    start = max(base_tr, key=lambda k: score(base_tr[k], bank_tr))
+    ranked = sorted(base_tr, key=lambda k: -score(base_tr[k], bank_tr))
+    starts = ranked[:max(1, int(cfg.get("search_starts", 1)))]
+    start = starts[0]
     if log:
         log("baselines (train): " + ", ".join(f"{k} {score(v, bank_tr) * 100:.3f}%" for k, v in base_tr.items())
-            + f"; start from {start}")
+            + f"; start from {', '.join(starts)}")
     rq = float(cfg.get("search_reach_quantile", 1.0))
-    st, n_moves = optimize(engine, bank_tr, sc_tr, bases[start], min_z=float(cfg["min_z"]),
-                           max_passes=int(cfg["max_passes"]), time_budget_s=float(cfg["time_budget_s"]), log=log,
-                           reach_q=rq)
+    st, n_moves = None, 0
+    for k in starts:
+        st_k, n_k = optimize(engine, bank_tr, sc_tr, bases[k], min_z=float(cfg["min_z"]),
+                             max_passes=int(cfg["max_passes"]), time_budget_s=float(cfg["time_budget_s"]),
+                             log=log, reach_q=rq)
+        if log and len(starts) > 1:
+            log(f"search from {k}: J {score(st_k, bank_tr) * 100:.4f}%, {n_k} moves")
+        if st is None or score(st_k, bank_tr) > score(st, bank_tr):
+            st, n_moves, start = st_k, n_k, k
     reach = min(list_reach(st) + 6, N - 1)          # settle must leave every pick unchanged
     j_before = score(st, bank_tr)
-    n_settle = settle(st, field_adp, reach)
+    settle_by = str(cfg.get("settle_order", "adp"))
+    ref = value_order(mean, pool, contest) if settle_by == "value" else np.asarray(field_adp, float).copy()
+    ref = np.where(np.isfinite(ref), ref, N + 1.0)
+    if dead is not None:
+        ref = np.where(dead, ref + 10 * N, ref)     # the dead stay last
+    n_settle = settle(st, ref, reach)
     assert abs(score(st, bank_tr) - j_before) < 1e-12
     if log:
-        log(f"settle: {n_settle} swaps toward field ADP order, list reach {reach + 1}")
+        log(f"settle: {n_settle} swaps toward {'projection value' if settle_by == 'value' else 'field ADP'} order, "
+            f"list reach {reach + 1}")
 
     # held-out check
     cands = {**bases, "optimized": st.L}

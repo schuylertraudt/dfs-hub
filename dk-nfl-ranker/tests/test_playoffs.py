@@ -203,3 +203,23 @@ def test_build_main_hands_its_ingest_to_playoffs(monkeypatch):
     assert build.main(["--no-playoffs"]) == 0 and not seen
     monkeypatch.setattr(playoffs, "run", lambda **k: (_ for _ in ()).throw(RuntimeError("boom")))
     assert build.main([]) == 0                              # BR is published; a playoff failure isn't fatal
+
+
+def test_power_devig_takes_margin_from_long_shots():
+    q = np.array([0.50, 0.30, 0.20, 0.10])            # overround 1.10
+    p = futures.power_devig(q)
+    assert p.sum() == pytest.approx(1.0)
+    prop = q / q.sum()
+    assert p[0] > prop[0] and p[-1] < prop[-1]       # favourite up, long shot down
+    assert futures.power_devig([0.6, 0.4]).sum() == pytest.approx(1.0)   # fair already: unchanged
+    assert futures.power_devig([0.6, 0.4])[0] == pytest.approx(0.6)
+
+
+def test_demote_and_cv_factor():
+    from ranker.autopick import demote
+    L = np.array([3, 0, 4, 1, 2])
+    dead = np.array([True, False, False, True, False])
+    assert demote(L, dead).tolist() == [4, 1, 2, 3, 0]     # rows 0 and 3 last, order otherwise kept
+    pc = {"cv_mean_exponent": 0.3, "cv_ref": {"WR": 15}, "cv_mean_clamp": [0.85, 1.6]}
+    f = playoffs.cv_mean_factor(np.array(["WR", "WR", "WR", "K"]), np.array([15.0, 7.0, 40.0, 8.0]), pc)
+    assert f[0] == pytest.approx(1.0) and f[1] > 1.2 and f[2] == pytest.approx(0.85) and f[3] == 1.0

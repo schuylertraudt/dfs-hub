@@ -193,6 +193,22 @@ def playoff_pool(rows: pd.DataFrame, contest: Contest, priors: dict) -> pd.DataF
     return pool
 
 
+def cv_mean_factor(positions: np.ndarray, mean: np.ndarray, pc: dict) -> np.ndarray:
+    """Spread multiplier by projected points per game: (mean / ref[position]) ^ -exponent, clamped.
+    A low-volume player's points hang on a few targets and touchdowns, so his standard deviation
+    grows less than in proportion to his mean (his CV is higher): a WR4 at 6 points has more
+    upside relative to his mean than a WR1 at 18. The weekly CVs from ranker.sim are by position
+    only; the ref is where they apply unchanged."""
+    g = float(pc.get("cv_mean_exponent", 0.0))
+    if g == 0:
+        return np.ones(len(mean))
+    ref = {k: float(v) for k, v in (pc.get("cv_ref") or {}).items()}
+    lo, hi = pc.get("cv_mean_clamp", [0.85, 1.6])
+    r = np.array([ref.get(q, np.nan) for q in positions])
+    f = (np.maximum(mean, 0.5) / r) ** -g
+    return np.where(np.isfinite(f), np.clip(f, lo, hi), 1.0)
+
+
 def round_points(pool: pd.DataFrame, br: bracket.Bracket, scoring: dict, priors: dict, implied: dict,
                  seed: int) -> np.ndarray:
     """(4, S, N) float32 DK points per round."""
@@ -209,7 +225,7 @@ def round_points(pool: pd.DataFrame, br: bracket.Bracket, scoring: dict, priors:
     b = pool["position"].map(lambda p: load.get(p, (0.0, 0.0))[1]).to_numpy(float)
     c = np.sqrt(np.clip(1 - a ** 2 - b ** 2, 0, 1))
     m0 = pool["mean_base"].to_numpy(float)
-    cv = pool["cv"].to_numpy(float)
+    cv = pool["cv"].to_numpy(float) * cv_mean_factor(pool["position"].to_numpy(), m0, pc)
     half = float(pc.get("game_total", 44)) / 2
     cur = np.array([implied.get(t, half) for t in pool["team"]])
     lo, hi = pc.get("mean_mult_clamp", [0.8, 1.2])
@@ -456,8 +472,13 @@ def optimize_for(ctx: dict, priors: dict, tour: Tournament, prev=None, log=None,
     pool = ctx["pool"]
     obj = TournamentObjective(ctx["RP"], pool["position"].to_numpy(), ctx["contest"], tour, pc)
     ra = ctx["real"] is not None if real_adp_used is None else real_adp_used
+    # players whose team is expected to play almost no playoff games go last: DK's ADP still has
+    # some of them in range, and the settle step would otherwise keep them there
+    br = ctx["br"]
+    games = dict(zip(br.teams, br.plays.sum(0).mean(0)))
+    dead = pool["team"].map(lambda t: games.get(t, 0.0)).to_numpy(float) < float(pc.get("demote_games", 0.15))
     ap = build_list(pool, ctx["P"], ctx["contest"], ctx["adp"], cfg, ctx["seed"] + 1, prev_list=prev, log=log,
-                    real_adp=ra, objective=obj)
+                    real_adp=ra, objective=obj, dead=dead)
     return ap, obj, cfg
 
 

@@ -150,7 +150,10 @@ playoffs:
   game_total: 44           # league playoff game total, points: a team's mean = game_total / 2 + edge / 2
   mean_mult_clamp: [0.8, 1.2]  # per-game player mean multiplier vs this week's matchup
   # Player latent per game = a x team offense factor + b x team passing factor + rest own noise.
-  loadings: {QB: [0.55, 0.35], RB: [0.45, 0.0], WR: [0.3, 0.25], TE: [0.3, 0.2]}
+  # Set so teammates' implied correlations sit near correlation.same_team: QB-WR 0.32, QB-TE 0.31,
+  # QB-RB 0.05, RB-WR 0.01, RB-TE 0.04. Shared factors can't make WR-WR negative (0.16 here,
+  # prior -0.05). RB loads against passing: a pass-heavy game is a light one for the backs.
+  loadings: {QB: [0.45, 0.65], RB: [0.4, -0.2], WR: [0.2, 0.35], TE: [0.25, 0.3]}
   # Chance a player misses the whole postseason, by this week's designation (drawn once per sim),
   # plus game_miss per game for everyone.
   miss: {IR: 0.9, PUP: 0.9, SUSP: 0.9, O: 0.5, D: 0.3, Q: 0.05, NONE: 0.0}
@@ -159,6 +162,12 @@ playoffs:
   n_publish: 3000
   score_grid_max: 320      # points: per-round roster scores are binned 0..this for opponents' distribution
   score_smooth: 1.5        # points: Gaussian smoothing of that distribution
+  # Spread by volume: weekly CV x (points per game / cv_ref[pos]) ^ -cv_mean_exponent, clamped.
+  # 0 = position CVs only. At 0.3 a WR at 7 points gets 1.26x the CV of a WR at 15.
+  cv_mean_exponent: 0.3
+  cv_ref: {QB: 18, RB: 15, WR: 15, TE: 10}
+  cv_mean_clamp: [0.85, 1.6]
+  demote_games: 0.15       # players whose team averages fewer playoff games than this go last
   prize_cap_frac: 0.01     # optimize on prizes capped at the top-1%-of-final prize (variance); 0 = no cap
   tail_quantile: 0.98      # above this weighted quantile the distribution is an exponential tail
                            # (0.98: the field's own simulated return matches the prize pool, see scorecard field_check)
@@ -171,6 +180,8 @@ playoffs:
     test_drafts_per_slot: 20
     time_budget_s: 150
     search_reach_quantile: 0.97   # moves only within the list depth that 97% of my picks come from
+    search_starts: 2               # optimize from the best two baselines, time_budget_s each
+    settle_order: value            # unchosen players shown in projection value order, not DK ADP
     tiers: {kappa: 0.4, sims: 600, rosters: 100}
     # Playoff drafters stack teams (every guide says to). stack = board positions a teammate
     # already on the roster is worth when picking (autopick.Engine): 6 moves a QB's receiver

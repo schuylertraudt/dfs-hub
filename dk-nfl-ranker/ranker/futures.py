@@ -35,6 +35,31 @@ def implied(cost) -> float:
     return 100.0 / (c + 100.0) if c > 0 else -c / (-c + 100.0)
 
 
+def power_devig(q) -> np.ndarray:
+    """Fair probabilities from implied ones that sum to more than 1: p = q^k with k solving
+    sum q^k = 1. Unlike dividing by the sum, this takes more of the margin from long shots,
+    whose prices carry most of it (favourite-longshot bias)."""
+    from scipy.optimize import brentq
+    q = np.clip(np.asarray(q, float), 0.0, 1.0)
+    pos = q > 0
+    if pos.sum() < 2 or q[pos].sum() <= 0:
+        return q / q.sum() if q.sum() > 0 else q
+    qq = q[pos]
+    f = lambda k: float((qq ** k).sum() - 1.0)
+    lo, hi = 0.2, 10.0
+    if f(lo) * f(hi) > 0:                 # sum < 1 at k=0.2 or > 1 at k=10: fall back to scaling
+        return q / q.sum()
+    k = brentq(f, lo, hi)
+    out = np.zeros_like(q)
+    out[pos] = qq ** k
+    return out
+
+
+def _devig_group(s: pd.Series) -> pd.Series:
+    v = s.fillna(0.0).to_numpy(float)
+    return pd.Series(power_devig(v), index=s.index) if v.sum() > 0 else s
+
+
 def _book_probs(sel: dict) -> dict:
     """book id -> implied probability, from a compacted selection (main active lines only).
     Book 0 is BettingPros' own model, not a price, and is skipped."""
@@ -125,9 +150,10 @@ def teams(offers: list[dict], games_per_season: int = 17) -> pd.DataFrame:
     """One row per team: conference, division, W/L/T, games left, and fair probabilities p_make,
     p_div, p_conf, p_sb, plus `source` notes.
 
-    Per market: each book's implied probability, the median over books, then de-vigged: the
-    Super Bowl over all teams, conference within each conference, division within each division
-    (sum 1); make-playoffs per team from yes / (yes + no) where a book prices both sides.
+    Per market: each book's implied probability, the median over books, then de-vigged with
+    power_devig: the Super Bowl over all teams, conference within each conference, division
+    within each division (sum 1); make-playoffs per team from each book's yes / no pair
+    (power_devig on the two sides), median over books.
     Consistency, in order:
       * a team with no Super Bowl and no conference price is out (all 0): books drop
         eliminated teams, and a lone stale make-playoffs price is not trusted;
@@ -157,7 +183,7 @@ def teams(offers: list[dict], games_per_season: int = 17) -> pd.DataFrame:
             t = o["participants"][0]["id"]
             side = {s.get("selection"): _book_probs(s) for s in o.get("selections", [])}
             y, n = side.get("yes", {}), side.get("no", {})
-            both = [y[b] / (y[b] + n[b]) for b in y if b in n]
+            both = [float(power_devig([y[b], n[b]])[0]) for b in y if b in n]
             if both:
                 raw.setdefault(121, {})[t] = float(np.median(both))
             elif y:
@@ -168,8 +194,8 @@ def teams(offers: list[dict], games_per_season: int = 17) -> pd.DataFrame:
     for m, col in MARKETS.items():
         df[col] = pd.Series(raw.get(m, {}), dtype=float).reindex(df.index)
     df["source"] = ""
-    df["p_sb"] = df["p_sb"] / df["p_sb"].sum()
-    df["p_conf"] = df["p_conf"] / df.groupby("conference")["p_conf"].transform("sum")
+    df["p_sb"] = _devig_group(df["p_sb"]).where(df["p_sb"].notna())
+    df["p_conf"] = df.groupby("conference", group_keys=False)["p_conf"].apply(_devig_group).where(df["p_conf"].notna())
     out = df["p_sb"].isna() & df["p_conf"].isna()
     df.loc[out, ["p_make", "p_div", "p_conf", "p_sb"]] = 0.0
     df.loc[out, "source"] = "eliminated (no futures)"
@@ -181,7 +207,7 @@ def teams(offers: list[dict], games_per_season: int = 17) -> pd.DataFrame:
     for _, g in df.groupby("division"):
         p = g["p_div"]
         if p.notna().any() and p.sum() > 0:
-            df.loc[g.index, "p_div"] = p.fillna(0.0) / p.fillna(0.0).sum()
+            df.loc[g.index, "p_div"] = _devig_group(p).to_numpy()
         else:
             alive = g[df.loc[g.index, "p_make"] > 0]
             best = alive["proj_wins"].max() if len(alive) else None
