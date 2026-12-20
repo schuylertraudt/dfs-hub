@@ -462,6 +462,22 @@ def field_check(obj: "TournamentObjective", ap, tour: Tournament, n: int = 400) 
             "target": round(tour.prize_pool / max(tour.entries * tour.entry_fee, 1e-9), 4)}
 
 
+def sb_tilt_order(adp: np.ndarray, p_sb: np.ndarray, beta: float, depth: int = 72) -> np.ndarray:
+    """A field drafter who moves Super Bowl favourites up DK's board: key = ADP / (1 + beta x
+    (p - p_bar)), p = P(the player's team plays the Super Bowl), p_bar its mean over the players
+    in ADP's first `depth` picks; re-ranked to ADP-like ranks. beta 1: a team at +0.28 over the
+    mean (SF) has its players taken at 0.78x their ADP, one at -0.07 (DET) at 1.08x."""
+    a = np.asarray(adp, float)
+    fin = np.isfinite(a)
+    top = fin & (a <= depth)
+    pbar = float(p_sb[top].mean()) if top.any() else float(p_sb.mean())
+    key = np.where(fin, a / np.maximum(1.0 + beta * (p_sb - pbar), 0.2), np.inf)
+    out = np.empty(len(a))
+    order = np.lexsort((a, key))
+    out[order] = np.arange(1, len(a) + 1)
+    return np.where(fin, out, a)
+
+
 def optimize_for(ctx: dict, priors: dict, tour: Tournament, prev=None, log=None, time_budget_s=None,
                  real_adp_used: bool | None = None):
     """(autopick result, objective) for one tournament."""
@@ -477,8 +493,11 @@ def optimize_for(ctx: dict, priors: dict, tour: Tournament, prev=None, log=None,
     br = ctx["br"]
     games = dict(zip(br.teams, br.plays.sum(0).mean(0)))
     dead = pool["team"].map(lambda t: games.get(t, 0.0)).to_numpy(float) < float(pc.get("demote_games", 0.15))
+    sb = dict(zip(br.teams, br.plays[3].mean(0)))
+    p_sb = pool["team"].map(lambda t: sb.get(t, 0.0)).to_numpy(float)
+    orders = {"adp_sb_tilt": sb_tilt_order(ctx["adp"], p_sb, float(pc.get("sb_tilt", 1.0)))}
     ap = build_list(pool, ctx["P"], ctx["contest"], ctx["adp"], cfg, ctx["seed"] + 1, prev_list=prev, log=log,
-                    real_adp=ra, objective=obj, dead=dead)
+                    real_adp=ra, objective=obj, dead=dead, orders=orders)
     return ap, obj, cfg
 
 

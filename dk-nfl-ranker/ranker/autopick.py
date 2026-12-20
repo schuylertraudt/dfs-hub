@@ -514,12 +514,21 @@ def settle(st: ListState, ref_rank: np.ndarray, reach: int) -> int:
 # --------------------------------------------------------------------------- #
 
 def field_models(pool: pd.DataFrame, points: np.ndarray, contest: Contest, cfg: list[dict],
-                 field_adp: np.ndarray, real_adp: bool = False) -> list[FieldModel]:
+                 field_adp: np.ndarray, real_adp: bool = False, orders: dict | None = None) -> list[FieldModel]:
+    """orders: extra board orders by name (ADP-like ranks per pool row), for cfg entries whose
+    `order` names one; a model whose order is missing is skipped."""
     mean = points.mean(0)
     proj_adp = value_order(mean, pool, contest)
     out = []
     for f in cfg:
-        adp = field_adp if f["order"] in ("adp", "ecr") else proj_adp
+        if f["order"] in ("adp", "ecr"):
+            adp = field_adp
+        elif f["order"] == "projection":
+            adp = proj_adp
+        elif orders and f["order"] in orders:
+            adp = orders[f["order"]]
+        else:
+            continue
         w = float(f.get("weight_real_adp", f.get("weight", 1.0)) if real_adp else f.get("weight", 1.0))
         if w > 0:
             out.append(FieldModel(f["name"], adp, float(f["sd"]), float(f["slope"]), w, float(f.get("stack", 0.0))))
@@ -576,13 +585,14 @@ def demote(L: np.ndarray, dead: np.ndarray | None) -> np.ndarray:
 
 def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_adp: np.ndarray, cfg: dict,
                seed: int, prev_list: list | None = None, log=None, real_adp: bool = False,
-               objective=None, dead: np.ndarray | None = None) -> AutopickResult:
+               objective=None, dead: np.ndarray | None = None, orders: dict | None = None) -> AutopickResult:
     """cfg = priors['autopick']. prev_list: last published order (pool row indices, best first).
     points: (S, N) sims, used for the baseline orders, replacement levels and reporting.
     objective: what a roster is worth per sim (HitObjective, the default, or e.g.
     playoffs.TournamentObjective); its sims must be aligned with `points`.
     dead: players with no value to the contest (bool per pool row, e.g. teams out of the
-    playoffs); they go last in every candidate list.
+    playoffs); they go last in every candidate list. orders: extra field-model boards by name
+    (see field_models).
     cfg.settle_order: "adp" (default) or "value" (projection value order), the order players the
     list never chooses between are shown in. cfg.search_starts: optimize from the best N
     baselines (train), each with the full time budget; the best result goes on."""
@@ -592,7 +602,7 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_a
     positions = pool["position"].to_numpy()
     S, N = points.shape
     engine = Engine(pool, contest)
-    fields = field_models(pool, points, contest, cfg["fields"], field_adp, real_adp)
+    fields = field_models(pool, points, contest, cfg["fields"], field_adp, real_adp, orders)
     pods = draw_pods(engine, fields, contest, int(cfg["threshold_pods"]), rng)
     if objective is None:
         objective = HitObjective(points, positions, contest, float(cfg["hit_softness"]))
@@ -689,6 +699,7 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_a
     ch = rank[fin.choices[fin.choices >= 0]]
     reach_te = int(ch.max() if rq >= 1 else np.quantile(ch, rq)) - 1
     tcfg = cfg.get("tiers", {})
+    reach_te = min(reach_te, int(tcfg.get("max_reach", N)) - 1)      # deeper spots: one last tier
     value = player_values(objective, pool, contest, fields, pods, points.mean(0), S, L[:reach_te + 1], rng,
                           int(tcfg.get("sims", 2000)), int(tcfg.get("rosters", 200)))
     tier, pos_tier = list_tiers(L, value, positions, reach_te, float(tcfg.get("kappa", 0.4)))

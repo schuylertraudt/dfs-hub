@@ -167,6 +167,7 @@ playoffs:
   cv_mean_exponent: 0.3
   cv_ref: {QB: 18, RB: 15, WR: 15, TE: 10}
   cv_mean_clamp: [0.85, 1.6]
+  sb_tilt: 1.0             # sb_favorites field: players' ADP x 1 / (1 + sb_tilt x (P(team plays SB) - mean))
   demote_games: 0.15       # players whose team averages fewer playoff games than this go last
   prize_cap_frac: 0.01     # optimize on prizes capped at the top-1%-of-final prize (variance); 0 = no cap
   tail_quantile: 0.98      # above this weighted quantile the distribution is an exponential tail
@@ -181,8 +182,9 @@ playoffs:
     time_budget_s: 150
     search_reach_quantile: 0.97   # moves only within the list depth that 97% of my picks come from
     search_starts: 2               # optimize from the best two baselines, time_budget_s each
+    min_z: 3.5                     # a move must beat its noise by 3.5 SE (~800 candidate moves a pass)
     settle_order: value            # unchosen players shown in projection value order, not DK ADP
-    tiers: {kappa: 0.4, sims: 600, rosters: 100}
+    tiers: {kappa: 0.4, sims: 600, rosters: 60, max_reach: 96}
     # Playoff drafters stack teams (every guide says to). stack = board positions a teammate
     # already on the roster is worth when picking (autopick.Engine): 6 moves a QB's receiver
     # up about one round in a 6-team pod.
@@ -190,3 +192,5 @@ playoffs:
       - {name: adp, order: adp, sd: 2.0, slope: 0.25, weight: 1.0, stack: 6}
       - {name: projection, order: projection, sd: 2.0, slope: 0.25, weight: 1.0, weight_real_adp: 0.5, stack: 6}
       - {name: adp_heavy_stack, order: adp, sd: 2.0, slope: 0.25, weight: 1.0, stack: 12}
+      # drafters who move Super Bowl favourites up DK's board (playoffs.sb_tilt_order, sb_tilt)
+      - {name: sb_favorites, order: adp_sb_tilt, sd: 2.0, slope: 0.25, weight: 1.0, stack: 6}
