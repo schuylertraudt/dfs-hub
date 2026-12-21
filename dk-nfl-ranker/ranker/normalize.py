@@ -301,5 +301,9 @@ def build_player_table(bodies: dict, season: int, week: int, priors: dict) -> tu
             "projections_last_updated": bodies["projections"].get("last_updated"),
         },
         "games": games.reset_index().to_dict(orient="records"),
+        # the whole injury feed, including players dropped above (no projection this week): the
+        # playoff build keeps an injured player who is out now but may play in the postseason
+        "injuries": {str(int(i)): [c if isinstance(c, str) else None, t if isinstance(t, str) else None]
+                     for i, c, t in zip(inj["fp_id"], inj["injury_status"], inj["injury_type"])},
     }
     return df, meta

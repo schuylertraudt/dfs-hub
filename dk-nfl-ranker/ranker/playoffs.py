@@ -146,7 +146,7 @@ def current_implied(norm_meta: dict, tdf: pd.DataFrame) -> dict:
 
 
 def base_cache(data_dir: Path, full: pd.DataFrame, season: int, week: int, keep_weeks: int,
-               write: bool = True) -> pd.DataFrame:
+               write: bool = True, injuries: dict | None = None) -> pd.DataFrame:
     """Rows of players projected this week, plus players without a projection this week who had
     one in the last keep_weeks weeks (latest kept), with column `proj_week`. Updates the cache."""
     f = Path(data_dir) / "playoff" / f"base-{season}.csv"
@@ -175,8 +175,19 @@ def base_cache(data_dir: Path, full: pd.DataFrame, season: int, week: int, keep_
         playing = set(cur["team"].dropna())
         st = full["injury_status"] if "injury_status" in full else pd.Series(index=full.index, dtype=object)
         hurt = set(full.index[st.notna() & (st.astype(str).str.strip() != "")])
+        # injuries: this week's feed for every player (fp id -> [status, type]), including players
+        # the ingest dropped for having no projection this week (Lawrence, OUT, week 15)
+        inj = {int(k): v for k, v in (injuries or {}).items() if v and v[0]}
+        hurt |= set(inj)
         ok = (~extra["team"].isin(playing)) | extra.index.isin(hurt)
-        extra = extra[ok]
+        extra = extra[ok].copy()
+        for c in ("injury_status", "injury_type"):
+            extra[c] = extra[c].astype(object) if c in extra else None
+        for i in extra.index.intersection(list(inj)):
+            extra.loc[i, "injury_status"], extra.loc[i, "injury_type"] = inj[i][0], inj[i][1]
+        # a cached row for a player no longer in the feed is healthy now
+        gone = extra.index.difference(full.index).difference(list(inj))
+        extra.loc[gone, "injury_status"] = None
         zero = rows.index[(rows["fp_pts_ppr"].fillna(0) <= 0) & rows.index.isin(extra.index)]
         rows = rows.drop(zero)
         add = extra[~extra.index.isin(rows.index)].copy()
@@ -240,6 +251,18 @@ def round_points(pool: pd.DataFrame, br: bracket.Bracket, scoring: dict, priors:
     lo, hi = pc.get("mean_mult_clamp", [0.8, 1.2])
     p_game = np.full(N, 1.0 - float(pc.get("game_miss", 0.03)))
     avail = rng.uniform(size=(S, N)) >= pool["p_out"].to_numpy(float)[None, :]
+    # One QB plays per team: a team's other QBs play only in sims where every QB above them (by
+    # per-game projection) is out. A fill-in projected as this week's starter (Ewers for an OUT
+    # Lawrence) is the starter only while the regular one stays out.
+    posn = pool["position"].to_numpy()
+    for t in pd.unique(pool["team"]):
+        q = np.nonzero((pool["team"].to_numpy() == t) & (posn == "QB"))[0]
+        if len(q) > 1:
+            q = q[np.argsort(-m0[q])]
+            none_yet = np.ones(S, bool)          # no QB ranked above plays in this sim
+            for j in q:
+                avail[:, j] &= none_yet
+                none_yet &= ~avail[:, j]
     yards = {k: pool[k].to_numpy(float) for k in BONUS_YARDS if k in pool}
     out = np.zeros((R, S, N), np.float32)
     for r in range(R):
@@ -422,7 +445,8 @@ def inputs(full: pd.DataFrame, norm_meta: dict, priors: dict, data_dir: Path, no
     seed = slate_seed(priors["sim"]["seed"], season, week, CONTEST, SLATE) if seed is None else seed
     S = int(pc.get("n_sims", 6000))
     br, bmeta = bracket.build(tdf, pc, S, seed, contest.raw["playoffs"].get("seeds") or None)
-    rows = base_cache(data_dir, full, season, week, int(pc.get("base_cache_weeks", 4)), write=write_cache)
+    rows = base_cache(data_dir, full, season, week, int(pc.get("base_cache_weeks", 4)), write=write_cache,
+                      injuries=norm_meta.get("injuries"))
     pool = playoff_pool(rows, contest, priors)
     RP = round_points(pool, br, contest.scoring, priors, current_implied(norm_meta, tdf), seed + 11)
     lock = window(contest, now)[1]
@@ -611,7 +635,7 @@ def build(full: pd.DataFrame, norm_meta: dict, priors: dict, tour: Tournament, o
 
 # Bump when a code change alters what a list is optimized for (objective, field, projections), so
 # the next build doesn't hold the last list against the change.
-MODEL_VERSION = 4
+MODEL_VERSION = 5
 
 
 def model_fp(priors: dict) -> str:

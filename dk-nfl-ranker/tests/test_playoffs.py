@@ -226,23 +226,27 @@ def test_demote_and_cv_factor():
 
 
 def test_base_cache_fallback_only_for_byes_and_injuries(tmp_path):
-    cols = dict(position="QB", fp_pts_ppr=0.0, injury_status=None)
+    cols = dict(position="QB", fp_pts_ppr=0.0, injury_status=None, injury_type=None)
     old = pd.DataFrame([
         dict(cols, team="JAC", fp_pts_ppr=18.0),        # 1 benched starter: team plays, healthy, projected 0
         dict(cols, team="JAC", fp_pts_ppr=17.0),        # 2 injured: designation set
         dict(cols, team="SF", fp_pts_ppr=19.0),         # 3 team has no game this week
-    ], index=[1, 2, 3])
+        dict(cols, team="JAC", fp_pts_ppr=20.0),        # 5 out this week, dropped by the ingest, OUT in the feed
+    ], index=[1, 2, 3, 5])
     playoffs.base_cache(tmp_path, old, 2026, 14, 4)
     full = pd.DataFrame([
         dict(cols, team="JAC"),
         dict(cols, team="JAC", injury_status="O"),
         dict(cols, team="JAC", fp_pts_ppr=16.0),        # 4 the new starter
     ], index=[1, 2, 4])
-    rows = playoffs.base_cache(tmp_path, full, 2026, 15, 4, write=False)
+    rows = playoffs.base_cache(tmp_path, full, 2026, 15, 4, write=False,
+                               injuries={"2": ["O", "Ankle"], "5": ["O", "Concussion"]})
     pts = rows["fp_pts_ppr"]
     assert pts.get(1, 0) == 0                            # not revived
     assert pts[2] == 17.0 and rows.loc[2, "injury_status"] == "O"
     assert pts[3] == 19.0 and pts[4] == 16.0
+    assert pts[5] == 20.0 and rows.loc[5, "injury_status"] == "O" and rows.loc[5, "injury_type"] == "Concussion"
+    assert rows.loc[3, "injury_status"] is None or pd.isna(rows.loc[3, "injury_status"])
 
 
 def test_model_fingerprint_blocks_reuse(tmp_path):
@@ -256,3 +260,18 @@ def test_model_fingerprint_blocks_reuse(tmp_path):
     pri2 = json.loads(json.dumps(pri, default=str))
     pri2["playoffs"]["sb_tilt"] = 2.0
     assert not playoffs.same_settings(tmp_path, "millionaire", st, playoffs.model_fp(pri2))
+
+
+def test_one_qb_per_team(teams):
+    br, _ = bracket.build(teams, {}, 400, 3)
+    t = br.teams[int(np.argmax(br.plays.sum((0, 1))))]
+    pool = pd.DataFrame({"team": [t, t, t], "position": ["QB", "QB", "WR"], "mean_base": [18.0, 13.0, 12.0],
+                         "cv": [0.4, 0.4, 0.6], "p_out": [0.5, 0.0, 0.0]}, index=[1, 2, 3])
+    from ranker.config import load_priors
+    pri = load_priors()
+    RP = playoffs.round_points(pool, br, {}, pri, {}, 5)
+    played = br.plays[:, :, list(br.teams).index(t)]
+    a, b = RP[:, :, 0] > 0, RP[:, :, 1] > 0
+    assert not (a & b).any()                                 # never both
+    frac = (b.sum() / max(played.sum(), 1))
+    assert 0.35 < frac < 0.6                                 # the backup plays about when the starter is out
