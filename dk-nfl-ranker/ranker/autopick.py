@@ -401,6 +401,65 @@ def optimize(engine: Engine, bank: DraftBank, scorer: Scorer, L0: np.ndarray, st
     return st, accepted
 
 
+def revert_to_ref(engine: Engine, bank: DraftBank, scorer: Scorer, st: ListState, ref_rank: np.ndarray,
+                  reach: int, min_z: float = 2.0, min_dev: int = 3, time_budget_s: float = 120.0,
+                  log=None) -> int:
+    """Send players back to their reference (field ADP) spot unless staying off it is clearly
+    better. A starting list (projection order) brings many deviations from ADP that no move ever
+    tested; each one within `reach` that is `min_dev`+ spots off is tried, largest first: the
+    player moves to where the reference order places him among the list's players, and the move
+    is kept unless it loses more than min_z standard errors (paired). Returns moves kept."""
+    import time
+    t0 = time.time()
+    D = len(bank.fid)
+    w = bank.w
+    n = 0
+    for _ in range(2):
+        L = st.L
+        top = L[:reach + 1]
+        # where the reference order would put each player among the list's top part
+        tgt = {int(x): int((ref_rank[top] < ref_rank[x]).sum()) for x in top}
+        cand = sorted(((abs(int(st.rank[x]) - t), int(x)) for x, t in tgt.items() if abs(int(st.rank[x]) - t) >= min_dev),
+                      reverse=True)
+        changed = 0
+        for _dev, x in cand:
+            if time.time() - t0 > time_budget_s:
+                break
+            a = int(st.rank[x])
+            b = min(int((ref_rank[st.L[:reach + 1]] < ref_rank[x]).sum()), reach)   # players ahead of him after the move
+            if b == a:
+                continue
+            aff = affected(st, a, b)
+            L1 = moved(st.L, a, b)
+            if len(aff):
+                new = []
+                for d in aff:
+                    ros, mine, m = engine.run(bank.boards[d], int(bank.slot[d]), L1, True, _stk(bank, d))
+                    new.append((d, roster_key(ros[bank.slot[d]]), mine, m))
+                hv = scorer.hits([q[1] for q in new])
+                nv = hv[np.arange(len(new)), bank.fid[aff]]
+                diff = np.zeros(D)
+                diff[aff] = nv - st.val[aff]
+                gain = float((diff * w).sum())
+                se = float(np.sqrt(((diff * w * D) ** 2).sum()) / D) if D > 1 else 0.0
+                if gain < -min_z * se:
+                    continue                      # the deviation is clearly worth keeping
+                for (d, key, mine, m), v in zip(new, nv):
+                    st.choices[d] = mine
+                    st.masks[d] = m
+                    st.rosters[d] = key
+                    st.val[d] = v
+            st.L = L1
+            st.rank[L1] = np.arange(engine.N)
+            n += 1
+            changed += 1
+        if not changed or time.time() - t0 > time_budget_s:
+            break
+    if log:
+        log(f"revert: {n} players moved back toward field ADP, J {score(st, bank) * 100:.4f}%, {time.time() - t0:.0f} s")
+    return n
+
+
 def player_values(objective, pool: pd.DataFrame, contest: Contest, fields: list, pods: dict, mean: np.ndarray,
                   n_total_sims: int, players: np.ndarray, rng: np.random.Generator,
                   n_sims: int = 2000, n_rosters: int = 200) -> np.ndarray:
@@ -643,6 +702,14 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_a
             log(f"search from {k}: J {score(st_k, bank_tr) * 100:.4f}%, {n_k} moves")
         if st is None or score(st_k, bank_tr) > score(st, bank_tr):
             st, n_moves, start = st_k, n_k, k
+    n_revert = 0
+    if cfg.get("revert_to_adp"):
+        ref_a = np.where(np.isfinite(field_adp), field_adp, N + 1.0)
+        if dead is not None:
+            ref_a = np.where(dead, ref_a + 10 * N, ref_a)
+        n_revert = revert_to_ref(engine, bank_tr, sc_tr, st, ref_a, min(list_reach(st, rq) + 6, N - 1),
+                                 float(cfg["min_z"]), int(cfg.get("revert_min_dev", 3)),
+                                 float(cfg.get("revert_time_s", 120)), log)
     reach = min(list_reach(st) + 6, N - 1)          # settle must leave every pick unchanged
     j_before = score(st, bank_tr)
     settle_by = str(cfg.get("settle_order", "adp"))
@@ -716,6 +783,7 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_a
         "start": start,
         "moves_accepted": n_moves,
         "settle_swaps": n_settle,
+        "reverted_to_adp": n_revert,
         "kept_previous": kept,
         "seconds": round(time.time() - t0, 1),
         "held_out": {k: {"p_top1": round(te_score[k] * 100, 3),

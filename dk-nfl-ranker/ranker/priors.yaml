@@ -183,6 +183,9 @@ playoffs:
     search_reach_quantile: 0.97   # moves only within the list depth that 97% of my picks come from
     search_starts: 2               # optimize from the best two baselines, time_budget_s each
     min_z: 3.5                     # a move must beat its noise by 3.5 SE (~800 candidate moves a pass)
+    revert_to_adp: true            # after the search, each player 3+ spots off DK ADP goes back to his
+    revert_min_dev: 3              #   ADP spot unless that loses more than min_z SE (autopick.revert_to_ref)
+    revert_time_s: 120
     settle_order: value            # unchosen players shown in projection value order, not DK ADP
     tiers: {kappa: 0.4, sims: 600, rosters: 60, max_reach: 96}
     # Playoff drafters stack teams (every guide says to). stack = board positions a teammate
