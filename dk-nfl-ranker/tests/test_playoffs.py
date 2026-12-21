@@ -223,3 +223,36 @@ def test_demote_and_cv_factor():
     pc = {"cv_mean_exponent": 0.3, "cv_ref": {"WR": 15}, "cv_mean_clamp": [0.85, 1.6]}
     f = playoffs.cv_mean_factor(np.array(["WR", "WR", "WR", "K"]), np.array([15.0, 7.0, 40.0, 8.0]), pc)
     assert f[0] == pytest.approx(1.0) and f[1] > 1.2 and f[2] == pytest.approx(0.85) and f[3] == 1.0
+
+
+def test_base_cache_fallback_only_for_byes_and_injuries(tmp_path):
+    cols = dict(position="QB", fp_pts_ppr=0.0, injury_status=None)
+    old = pd.DataFrame([
+        dict(cols, team="JAC", fp_pts_ppr=18.0),        # 1 benched starter: team plays, healthy, projected 0
+        dict(cols, team="JAC", fp_pts_ppr=17.0),        # 2 injured: designation set
+        dict(cols, team="SF", fp_pts_ppr=19.0),         # 3 team has no game this week
+    ], index=[1, 2, 3])
+    playoffs.base_cache(tmp_path, old, 2026, 14, 4)
+    full = pd.DataFrame([
+        dict(cols, team="JAC"),
+        dict(cols, team="JAC", injury_status="O"),
+        dict(cols, team="JAC", fp_pts_ppr=16.0),        # 4 the new starter
+    ], index=[1, 2, 4])
+    rows = playoffs.base_cache(tmp_path, full, 2026, 15, 4, write=False)
+    pts = rows["fp_pts_ppr"]
+    assert pts.get(1, 0) == 0                            # not revived
+    assert pts[2] == 17.0 and rows.loc[2, "injury_status"] == "O"
+    assert pts[3] == 19.0 and pts[4] == 16.0
+
+
+def test_model_fingerprint_blocks_reuse(tmp_path):
+    from ranker.config import load_priors
+    pri = load_priors()
+    fp = playoffs.model_fp(pri)
+    st = {"volatility": "half"}
+    meta = {"settings": {"tournament": {"value": "millionaire"}, "volatility": {"value": "half"}}, "model_fp": fp}
+    (tmp_path / "meta.json").write_text(json.dumps(meta))
+    assert playoffs.same_settings(tmp_path, "millionaire", st, fp)
+    pri2 = json.loads(json.dumps(pri, default=str))
+    pri2["playoffs"]["sb_tilt"] = 2.0
+    assert not playoffs.same_settings(tmp_path, "millionaire", st, playoffs.model_fp(pri2))

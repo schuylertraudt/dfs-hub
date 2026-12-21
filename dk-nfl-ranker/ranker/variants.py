@@ -281,6 +281,8 @@ def run_playoff_group(job: dict) -> list[str]:
             prev = [order[i] for i in sorted(prev_rank, key=prev_rank.get) if i in order]
         except (OSError, ValueError, KeyError):
             prev_rank = {}
+        if meta.get("model_fp") != meta.get("prev_model_fp"):
+            prev = None                  # last build's variant lists came from another model
         ap, obj, _ = playoffs.optimize_for(ctx, priors, tours[tid], prev or default_list, None,
                                            float(priors["autopick"].get("variant_time_budget_s", 120)),
                                            real_adp_used=meta.get("dk_adp") is not None)

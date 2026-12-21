@@ -168,13 +168,22 @@ def base_cache(data_dir: Path, full: pd.DataFrame, season: int, week: int, keep_
     extra = old.reindex(columns=full.columns.union(["proj_week"])) if len(old) else None
     rows = full.assign(proj_week=week)
     if extra is not None:
-        # this week's row for players listed (injury, opponent) but projected 0: take the old projection
+        # An old projection stands in only for a player whose team has no game this week (bye,
+        # Wild Card bye) or who carries an injury designation (playoffs.miss prices the absence).
+        # A healthy player on a team that plays, projected 0, is out of the lineup (benched, a new
+        # starter ahead of him): his old projection would put two starters at one spot.
+        playing = set(cur["team"].dropna())
+        st = full["injury_status"] if "injury_status" in full else pd.Series(index=full.index, dtype=object)
+        hurt = set(full.index[st.notna() & (st.astype(str).str.strip() != "")])
+        ok = (~extra["team"].isin(playing)) | extra.index.isin(hurt)
+        extra = extra[ok]
         zero = rows.index[(rows["fp_pts_ppr"].fillna(0) <= 0) & rows.index.isin(extra.index)]
         rows = rows.drop(zero)
         add = extra[~extra.index.isin(rows.index)].copy()
         for c in ("injury_status", "injury_type", "practice"):
             if c in full:
-                add.loc[add.index.isin(zero), c] = full.loc[add.index[add.index.isin(zero)], c]
+                add[c] = add[c].astype(object)          # an all-empty cached column reads back as float
+                add.loc[add.index.isin(zero), c] = full.loc[add.index[add.index.isin(zero)], c].to_numpy()
         rows = pd.concat([rows, add[rows.columns]])
     return rows
 
@@ -600,14 +609,36 @@ def build(full: pd.DataFrame, norm_meta: dict, priors: dict, tour: Tournament, o
     return players, pts, T, meta, extra, ctx
 
 
-def same_settings(slate_dir: Path, tournament: str, st: dict) -> bool:
-    """The last published playoffs list was built for this tournament and volatility."""
+# Bump when a code change alters what a list is optimized for (objective, field, projections), so
+# the next build doesn't hold the last list against the change.
+MODEL_VERSION = 4
+
+
+def model_fp(priors: dict) -> str:
+    """Fingerprint of everything that defines a playoff list besides the data: the playoff and
+    autopick settings and MODEL_VERSION."""
+    import hashlib
+    blob = json.dumps({"v": MODEL_VERSION, "playoffs": priors.get("playoffs"), "autopick": priors.get("autopick"),
+                       "sim": priors.get("sim")}, sort_keys=True, default=str)
+    return hashlib.sha1(blob.encode()).hexdigest()[:12]
+
+
+def old_meta(slate_dir: Path) -> dict:
     try:
-        old = json.loads((Path(slate_dir) / "meta.json").read_text()).get("settings") or {}
+        return json.loads((Path(slate_dir) / "meta.json").read_text())
     except (OSError, ValueError):
-        return False
+        return {}
+
+
+def same_settings(slate_dir: Path, tournament: str, st: dict, fp: str | None = None) -> bool:
+    """The last published playoffs list was built for this tournament and volatility, and (given
+    fp) by the same model: a list from another model is not reused as a start or held against
+    the new one."""
+    m = old_meta(slate_dir)
+    old = m.get("settings") or {}
     return ((old.get("tournament") or {}).get("value") == tournament
-            and (old.get("volatility") or {}).get("value") == st["volatility"])
+            and (old.get("volatility") or {}).get("value") == st["volatility"]
+            and (fp is None or m.get("model_fp") == fp))
 
 
 def run(from_snapshot=None, out_root: Path | None = None, now: datetime | None = None, priors: dict | None = None,
@@ -630,11 +661,16 @@ def run(from_snapshot=None, out_root: Path | None = None, now: datetime | None =
     full, norm_meta, _snap = ingested or ingest(None, None, from_snapshot, priors)
     name = slate_dir_name(norm_meta["season"], norm_meta["week"], CONTEST, SLATE)
     log = log or (lambda m: print(f"[{name}] {m}", flush=True))
+    fp = model_fp(priors)
+    prev_fp = old_meta(Path(out_root or ROOT / "out") / name).get("model_fp")
+    if prev_fp and prev_fp != fp:
+        log(f"model changed since the last build ({prev_fp} -> {fp}): its list is not reused")
     players, pts, T, meta, extra, ctx = build(
         full, norm_meta, priors, tour, out_root, data_dir, now, log=log,
-        prev_list_fn=lambda pool: previous_list(out_root, name, pool) if same_settings(out_root / name, tour.id, st) else None)
+        prev_list_fn=lambda pool: previous_list(out_root, name, pool) if same_settings(out_root / name, tour.id, st, fp) else None)
     schema = settings_mod.playoff_schema(tours)
     meta["tournaments"] = [t.describe() for t in tours]
+    meta["model_fp"], meta["prev_model_fp"] = fp, prev_fp
     meta["settings"] = {"tournament": {"value": tour.id, "label": tour.label},
                         "volatility": settings_mod.describe(st)["volatility"]}
     meta["settings_schema"] = {k: {"label": v["label"], "def": v["default"], "options": v["options"]}

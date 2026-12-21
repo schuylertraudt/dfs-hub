@@ -735,7 +735,7 @@ def build_list(pool: pd.DataFrame, points: np.ndarray, contest: Contest, field_a
         diff = (te["optimized"].val - te["previous"].val) * bank_te.w
         gain = float(diff.sum())
         se = float(np.sqrt(((diff * len(diff)) ** 2).sum()) / len(diff))
-        if gain < float(cfg["min_z"]) * se:
+        if gain < float(cfg.get("keep_previous_z", cfg["min_z"])) * se:
             use = "previous"
             kept = {"gain_vs_previous": round(gain * 100, 4), "se": round(se * 100, 4)}
     L = cands[use]
