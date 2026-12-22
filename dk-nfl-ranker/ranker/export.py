@@ -139,8 +139,10 @@ def update_index(out_root: Path, entry: dict | None = None) -> dict:
     return idx
 
 
-def mark_stale(out_root: Path, message: str, season: int | None = None, week: int | None = None) -> list[str]:
-    """API failure: keep the last good builds, add a freshness warning to each."""
+def mark_stale(out_root: Path, message: str, season: int | None = None, week: int | None = None,
+               kind: str | None = None) -> list[str]:
+    """API failure: keep the last good builds, add a freshness warning to each (only those of
+    `kind`, e.g. "playoffs", when given)."""
     touched = []
     path = out_root / "index.json"
     if not path.exists():
@@ -149,6 +151,8 @@ def mark_stale(out_root: Path, message: str, season: int | None = None, week: in
     stamp = datetime.now(timezone.utc).isoformat()
     for s in idx.get("slates", []):
         if season is not None and (s.get("season"), s.get("week")) != (season, week):
+            continue
+        if kind is not None and s.get("kind") != kind:
             continue
         mp = out_root / s["dir"] / "meta.json"
         if not mp.exists():

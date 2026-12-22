@@ -346,3 +346,14 @@ def test_one_playoff_build_per_season(tmp_path):
     assert sorted(playoffs.drop_other_builds(tmp_path, name)) == ["2026-w15-dk_playoff_best_ball-playoffs",
                                                                   "2026-w16-dk_playoff_best_ball-playoffs"]
     assert sorted(s["dir"] for s in update_index(tmp_path)["slates"]) == sorted([name, "2026-w16-dk_br-main"])
+
+
+def test_failed_playoff_build_marks_only_playoffs_stale(tmp_path):
+    from ranker.export import mark_stale, update_index
+    for d, k in (("p", "playoffs"), ("b", None)):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "meta.json").write_text("{}")
+        update_index(tmp_path, {"dir": d, "lock_ts": 1, "kind": k})
+    assert mark_stale(tmp_path, "x", kind="playoffs") == ["p"]
+    assert json.loads((tmp_path / "p" / "meta.json").read_text())["stale"] is True
+    assert "stale" not in json.loads((tmp_path / "b" / "meta.json").read_text())

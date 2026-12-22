@@ -265,6 +265,7 @@ def main(argv=None) -> int:
             traceback.print_exc()
             # Battle Royale is published: the run counts as a success; the playoffs slate keeps its last build
             print(f"playoffs build failed: {type(e).__name__}: {e}", file=sys.stderr)
+            mark_stale(Path(a.out or ROOT / "out"), f"playoff build failed: {type(e).__name__}: {e}", kind="playoffs")
     return 0
 
 
