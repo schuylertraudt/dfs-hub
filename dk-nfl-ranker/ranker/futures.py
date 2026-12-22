@@ -208,6 +208,57 @@ def load_file(data_dir: Path, name: str) -> list[dict] | None:
         return None
 
 
+def standings_sim(df: pd.DataFrame, n: int = 20000, seed: int = 7) -> pd.DataFrame:
+    """P(win division), P(make playoffs) from the standings alone: each team wins each remaining
+    game with its season win rate shrunk toward .500 ((W + T/2 + 2) / (games + 4)), games
+    independent, ties broken at random; 4 division winners and the next 3 by wins per conference.
+    A feasibility check on the market, not a forecast: it knows records, not opponents."""
+    rng = np.random.default_rng(seed)
+    w0 = (df["W"] + 0.5 * df["T"]).to_numpy(float)
+    played = (df["W"] + df["L"] + df["T"]).to_numpy(float)
+    q = (w0 + 2) / (played + 4)
+    left = df["games_left"].to_numpy(int)
+    wins = w0[None, :] + rng.binomial(left[None, :].repeat(n, 0), q[None, :]) + rng.uniform(0, 1e-3, (n, len(df)))
+    div = np.zeros((n, len(df)), bool)
+    make = np.zeros((n, len(df)), bool)
+    divs, confs = df["division"].to_numpy(), df["conference"].to_numpy()
+    for d in pd.unique(divs):
+        ix = np.nonzero(divs == d)[0]
+        div[np.arange(n), ix[np.argmax(wins[:, ix], 1)]] = True
+    for c in pd.unique(confs):
+        ix = np.nonzero(confs == c)[0]
+        w = np.where(div[:, ix], -np.inf, wins[:, ix])
+        top = np.argsort(-w, 1)[:, :3]
+        m = div[:, ix].copy()
+        m[np.arange(n)[:, None], top] = True
+        make[:, ix] = m
+    return pd.DataFrame({"p_div": div.mean(0), "p_make": make.mean(0)}, index=df.index)
+
+
+def reconcile(df: pd.DataFrame, lo: float = 0.01, hi: float = 0.99, gap: float = 0.05) -> None:
+    """Replace market prices the standings rule out. Books leave stale quotes up (NO and ATL,
+    4-10 with 3 left, priced to win a division CAR already had 8 wins in; CAR at 21%). A division
+    whose prices put more than `gap` on a team the standings give under `lo`, or less than
+    1 - 2*gap on one they give over `hi`, takes the standings' division odds; the same per team for
+    the make-playoffs price."""
+    if df.empty or df["games_left"].max() <= 0 and (df["W"] + df["L"] + df["T"]).max() <= 0:
+        return
+    rec = standings_sim(df)
+    for _, g in df.groupby("division"):
+        r, p = rec.loc[g.index, "p_div"], df.loc[g.index, "p_div"]
+        if ((r < lo) & (p > gap)).any() or ((r > hi) & (p < 1 - 2 * gap)).any():
+            df.loc[g.index, "p_div"] = r
+            df.loc[g.index, "source"] = [(s + "; " if s else "") + "division: standings (stale prices)"
+                                         for s in df.loc[g.index, "source"]]
+    r, p = rec["p_make"], df["p_make"]
+    bad = ((r < lo) & (p > gap)) | ((r > hi) & (p < 1 - 2 * gap))
+    df.loc[bad, "p_make"] = r[bad]
+    df.loc[bad, "source"] = [(s + "; " if s else "") + "make: standings (stale price)" for s in df.loc[bad, "source"]]
+    # nothing left to win: no conference or Super Bowl chance without a playoff spot
+    out = df["p_make"] <= 0
+    df.loc[out, ["p_conf", "p_sb"]] = 0.0
+
+
 def teams(offers: list[dict], games_per_season: int = 17) -> pd.DataFrame:
     """One row per team: conference, division, W/L/T, games left, and fair probabilities p_make,
     p_div, p_conf, p_sb, plus `source` notes.
@@ -281,6 +332,7 @@ def teams(offers: list[dict], games_per_season: int = 17) -> pd.DataFrame:
             df.loc[top, "p_div"] = 1.0 / len(top)
             df.loc[g.index, "source"] = df.loc[g.index, "source"].where(
                 df.loc[g.index, "source"] != "", "division: no prices, most projected wins")
+    reconcile(df)
     df["p_make"] = np.maximum(df["p_make"], np.maximum(df["p_div"], df["p_conf"]))
     for _, g in df.groupby("conference"):
         wc = (g["p_make"] - g["p_div"]).clip(lower=0)

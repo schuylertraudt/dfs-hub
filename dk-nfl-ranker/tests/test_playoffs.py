@@ -313,3 +313,23 @@ def test_futures_mid_game_pull_rejected(tmp_path, teams):
     assert futures.latest(d)[0].name == "a.json"
     # no fetch while games are under way
     assert futures.busy([{"kickoff_ts": 1000}], 1000 + 3600) and not futures.busy([{"kickoff_ts": 1000}], 1000 + 6 * 3600)
+
+
+def test_stale_division_prices_replaced_by_standings(teams):
+    # the Dec 22 03:13 UTC pull, NFC South, with 3 games left for everyone
+    df = teams.copy()
+    df["games_left"] = 3
+    south = {"CAR": (8, 6, 0.211, 1.0), "TB": (5, 9, 0.359, 0.359), "NO": (4, 10, 0.254, 0.405), "ATL": (4, 10, 0.176, 0.176)}
+    for t, (w, l, d, m) in south.items():
+        df.loc[t, ["W", "L", "T", "p_div", "p_make", "p_conf", "p_sb"]] = [w, l, 0, d, m, 0.01, 0.002]
+    df.loc[[i for i in df.index if i not in south], "W"] += 1
+    df["source"] = ""
+    futures.reconcile(df)
+    assert df.loc["CAR", "p_div"] > 0.95
+    assert df.loc["NO", "p_div"] == 0 and df.loc["ATL", "p_div"] == 0 and df.loc["TB", "p_div"] < 0.05
+    assert df.loc["NO", "p_make"] == 0 and df.loc["NO", "p_sb"] == 0
+    assert "standings" in df.loc["CAR", "source"]
+
+
+def test_clean_pull_left_to_the_market(teams):
+    assert not teams["source"].str.contains("standings").any()

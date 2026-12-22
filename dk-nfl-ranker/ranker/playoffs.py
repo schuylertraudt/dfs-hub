@@ -638,7 +638,7 @@ def build(full: pd.DataFrame, norm_meta: dict, priors: dict, tour: Tournament, o
 
 # Bump when a code change alters what a list is optimized for (objective, field, projections), so
 # the next build doesn't hold the last list against the change.
-MODEL_VERSION = 7
+MODEL_VERSION = 8
 
 
 def model_fp(priors: dict) -> str:
