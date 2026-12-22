@@ -333,3 +333,16 @@ def test_stale_division_prices_replaced_by_standings(teams):
 
 def test_clean_pull_left_to_the_market(teams):
     assert not teams["source"].str.contains("standings").any()
+
+
+def test_one_playoff_build_per_season(tmp_path):
+    from ranker.export import update_index
+    name = playoffs.playoff_dir_name(2026)
+    assert "-w" not in name
+    for d in ("2026-w15-dk_playoff_best_ball-playoffs", "2026-w16-dk_playoff_best_ball-playoffs", name,
+              "2026-w16-dk_br-main"):
+        (tmp_path / d).mkdir()
+        update_index(tmp_path, {"dir": d, "lock_ts": 1})
+    assert sorted(playoffs.drop_other_builds(tmp_path, name)) == ["2026-w15-dk_playoff_best_ball-playoffs",
+                                                                  "2026-w16-dk_playoff_best_ball-playoffs"]
+    assert sorted(s["dir"] for s in update_index(tmp_path)["slates"]) == sorted([name, "2026-w16-dk_br-main"])

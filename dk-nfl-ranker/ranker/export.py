@@ -1,6 +1,6 @@
 """Publish a slate to out/.
 
-out/{season}-w{week}-{contest}-{slate}/
+out/{season}-w{week}-{contest}-{slate}/   (playoff best ball: out/{season}-{contest}-playoffs/, one per season)
     meta.json        build info, contest, slate, ADP method, freshness, warnings, file layout
     dk_rankings.csv  (when a DK pre-draft rankings file was uploaded) DK's file in pre_rank order
     players.json     one object per player, in sims column order (= pre_rank order)

@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import shutil
 import sys
 import time
 from dataclasses import dataclass, replace
@@ -46,7 +47,7 @@ from . import settings as settings_mod
 from .autopick import build_list, value_order
 from .config import ROOT, load_priors
 from .contest import Contest, contest_warnings, load_contest
-from .export import mark_stale, publish_slate, slate_dir_name, update_index
+from .export import mark_stale, publish_slate, update_index
 from .field import ADP_METHOD, field_adp, roster_scores
 from .fp_client import FPError
 from .normalize import IngestError
@@ -650,6 +651,20 @@ def model_fp(priors: dict) -> str:
     return hashlib.sha1(blob.encode()).hexdigest()[:12]
 
 
+def playoff_dir_name(season: int) -> str:
+    return f"{season}-{CONTEST}-{SLATE}"
+
+
+def drop_other_builds(out_root: Path, keep: str) -> list[str]:
+    """Remove every other playoff build directory (the per-week ones from before, a past season)."""
+    gone = []
+    for d in Path(out_root).glob(f"*-{CONTEST}-{SLATE}"):
+        if d.is_dir() and d.name != keep:
+            shutil.rmtree(d, ignore_errors=True)
+            gone.append(d.name)
+    return gone
+
+
 def old_meta(slate_dir: Path) -> dict:
     try:
         return json.loads((Path(slate_dir) / "meta.json").read_text())
@@ -686,7 +701,8 @@ def run(from_snapshot=None, out_root: Path | None = None, now: datetime | None =
     tours = load_tournaments(contest)
     tour = next((t for t in tours if t.id == tournament), tours[0])
     full, norm_meta, _snap = ingested or ingest(None, None, from_snapshot, priors)
-    name = slate_dir_name(norm_meta["season"], norm_meta["week"], CONTEST, SLATE)
+    # one playoff build per season, rebuilt in place each week (the contest spans the postseason)
+    name = playoff_dir_name(norm_meta["season"])
     log = log or (lambda m: print(f"[{name}] {m}", flush=True))
     fp = model_fp(priors)
     prev_fp = old_meta(Path(out_root or ROOT / "out") / name).get("model_fp")
@@ -703,6 +719,8 @@ def run(from_snapshot=None, out_root: Path | None = None, now: datetime | None =
     meta["settings_schema"] = {k: {"label": v["label"], "def": v["default"], "options": v["options"]}
                                for k, v in schema.items()}
     path = publish_slate(out_root, name, players, pts, T, meta, extra)
+    for d in drop_other_builds(out_root, name):
+        log(f"removed old build {d}")
     update_index(out_root, {
         "dir": name, "label": contest.label, "contest": contest.name, "slate": SLATE,
         "season": norm_meta["season"], "week": norm_meta["week"], "lock_ts": meta["slate"]["lock_ts"],
