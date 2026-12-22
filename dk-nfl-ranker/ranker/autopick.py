@@ -417,8 +417,16 @@ def revert_to_ref(engine: Engine, bank: DraftBank, scorer: Scorer, st: ListState
     for _ in range(2):
         L = st.L
         top = L[:reach + 1]
-        # where the reference order would put each player among the list's top part
-        tgt = {int(x): int((ref_rank[top] < ref_rank[x]).sum()) for x in top}
+        # where the reference order would put each player among the list's top part: players in
+        # it, and players below it whose reference spot falls inside it (the starting list may
+        # have pushed them out of reach, where no move ever tests them)
+        tref = np.sort(ref_rank[top])
+        tgt = {}
+        for x in L:
+            t = int(np.searchsorted(tref, ref_rank[x])) - (1 if int(st.rank[x]) <= reach and ref_rank[x] in tref else 0)
+            t = max(t, 0)
+            if int(st.rank[x]) <= reach or t <= reach:
+                tgt[int(x)] = t
         cand = sorted(((abs(int(st.rank[x]) - t), int(x)) for x, t in tgt.items() if abs(int(st.rank[x]) - t) >= min_dev),
                       reverse=True)
         changed = 0
@@ -426,7 +434,8 @@ def revert_to_ref(engine: Engine, bank: DraftBank, scorer: Scorer, st: ListState
             if time.time() - t0 > time_budget_s:
                 break
             a = int(st.rank[x])
-            b = min(int((ref_rank[st.L[:reach + 1]] < ref_rank[x]).sum()), reach)   # players ahead of him after the move
+            top = st.L[:reach + 1]
+            b = min(int((ref_rank[top[top != x]] < ref_rank[x]).sum()), reach)   # players ahead of him after the move
             if b == a:
                 continue
             aff = affected(st, a, b)
