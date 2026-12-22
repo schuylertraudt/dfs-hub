@@ -91,23 +91,69 @@ def fetch(client: BPClient, season: int) -> list[dict]:
         page += 1
 
 
-def latest(fut_dir: Path) -> tuple[Path, float] | None:
-    best = None
-    for f in sorted(Path(fut_dir).glob("*.json")):
+def check(offers: list[dict], prev: list[dict] | None = None) -> list[str]:
+    """Problems that mark a futures pull as unusable (books pull or suspend markets during games):
+    more than 7 teams in a conference certain to make it, or far fewer teams priced to win the
+    Super Bowl than in the previous good pull (a team that was priced and lost its prices)."""
+    try:
+        t = teams(offers)
+    except (KeyError, ValueError) as e:
+        return [f"unreadable: {e}"]
+    issues = []
+    for c, g in t.groupby("conference"):
+        n = int((g["p_make"] >= 0.999).sum())
+        if n > 7:
+            issues.append(f"{c}: {n} teams certain to make the playoffs")
+    if prev:
         try:
-            ts = datetime.fromisoformat(json.loads(f.read_text())["fetched_utc"]).timestamp()
+            p = teams(prev)
+        except (KeyError, ValueError):
+            p = None
+        if p is not None:
+            # a team at 50%+ to make it is not eliminated by one week of results
+            gone = sorted(set(p.index[(p["p_sb"] > 0) & (p["p_make"] >= 0.5)]) - set(t.index[t["p_sb"] > 0]))
+            if gone:
+                issues.append(f"no Super Bowl price now for {', '.join(gone)}")
+    return issues
+
+
+def _saved(fut_dir: Path) -> list[tuple[Path, float, dict]]:
+    out = []
+    for f in Path(fut_dir).glob("*.json"):
+        try:
+            body = json.loads(f.read_text())
+            out.append((f, datetime.fromisoformat(body["fetched_utc"]).timestamp(), body))
         except (OSError, ValueError, KeyError):
             continue
-        if best is None or ts > best[1]:
-            best = (f, ts)
-    return best
+    return sorted(out, key=lambda x: -x[1])
+
+
+def latest(fut_dir: Path) -> tuple[Path, float] | None:
+    """The newest saved pull that passes check() against the pull before it; a pull taken
+    mid-game is skipped."""
+    saved = [x for x in _saved(fut_dir) if not x[2].get("rejected")]
+    for i, (f, ts, body) in enumerate(saved):
+        older = saved[i + 1][2].get("body") if i + 1 < len(saved) else None
+        if not check(body.get("body") or [], older):
+            return f, ts
+    return None
+
+
+def busy(games: list[dict], now: float, before_h: float = 0.25, after_h: float = 4.0) -> bool:
+    """True while any game of the week is about to start or under way (futures move or vanish)."""
+    for g in games or []:
+        k = g.get("kickoff_ts")
+        if k and float(k) - before_h * 3600 <= now <= float(k) + after_h * 3600:
+            return True
+    return False
 
 
 def refresh(season: int, cfg: dict, market_cfg: dict, data_dir: Path | None = None, clock=None,
-            client_fn=None) -> tuple[list[dict], dict]:
-    """(offers, info). Fetches when the newest saved futures are older than futures_refresh_h and
-    the daily BettingPros budget covers a fetch; otherwise reuses them. Raises BPError when there
-    are none to reuse."""
+            client_fn=None, games: list[dict] | None = None) -> tuple[list[dict], dict]:
+    """(offers, info). Fetches when the newest good saved futures are older than
+    futures_refresh_h, no game is under way and the daily BettingPros budget covers a fetch;
+    otherwise reuses them. A fetched pull that fails check() is saved marked rejected and the last
+    good one is used. Raises BPError when there are none to reuse."""
     clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
     now = clock()
     data_dir = Path(data_dir or ROOT / "data")
@@ -125,6 +171,8 @@ def refresh(season: int, cfg: dict, market_cfg: dict, data_dir: Path | None = No
 
     if prev is not None and now - prev[1] < float(cfg.get("futures_refresh_h", 6)) * 3600:
         return reuse(f"futures fetched {(now - prev[1]) / 3600:.1f} h ago")
+    if prev is not None and busy(games, now):
+        return reuse("games under way: books suspend futures")
     if budget.remaining() < FETCH_CALLS:
         return reuse(f"daily call budget: {max(budget.remaining(), 0)} calls left")
     try:
@@ -134,8 +182,22 @@ def refresh(season: int, cfg: dict, market_cfg: dict, data_dir: Path | None = No
     stamp = datetime.fromtimestamp(now, timezone.utc)
     fut_dir.mkdir(parents=True, exist_ok=True)
     name = f"{stamp:%Y%m%dT%H%M%SZ}.json"
-    (fut_dir / name).write_text(json.dumps({"fetched_utc": stamp.isoformat(), "body": offers}))
-    return offers, {"fetched_utc": stamp.isoformat(), "file": name, "reused": None, "budget": budget.status()}
+    issues = check(offers, json.loads(prev[0].read_text())["body"] if prev else None)
+    rec = {"fetched_utc": stamp.isoformat(), "body": offers}
+    # the same problem in a rejected pull 6+ hours older is the market, not a suspension
+    for f, ts, body in _saved(fut_dir):
+        if body.get("rejected"):
+            if issues and now - ts >= 6 * 3600 and body["rejected"] == issues:
+                issues = []
+            break
+    if issues and prev is not None:
+        (fut_dir / name).write_text(json.dumps(dict(rec, rejected=issues)))
+        return reuse(f"fetched futures rejected ({'; '.join(issues)})")
+    (fut_dir / name).write_text(json.dumps(rec))
+    info = {"fetched_utc": stamp.isoformat(), "file": name, "reused": None, "budget": budget.status()}
+    if issues:
+        info["issues"] = issues
+    return offers, info
 
 
 def load_file(data_dir: Path, name: str) -> list[dict] | None:
@@ -157,7 +219,8 @@ def teams(offers: list[dict], games_per_season: int = 17) -> pd.DataFrame:
     Consistency, in order:
       * a team with no Super Bowl and no conference price is out (all 0): books drop
         eliminated teams, and a lone stale make-playoffs price is not trusted;
-      * a team priced to win its conference but without a make-playoffs price has clinched (1);
+      * a team priced to win its conference but without a make-playoffs price has clinched (1),
+        if its record is not losing (otherwise the price is missing, not settled);
       * a division without prices: the team with the most projected wins (W + T/2 + half the
         games left) takes it, ties split;
       * p_div, p_conf <= p_make; then the wild-card mass (p_make - p_div) is rescaled within each
@@ -199,7 +262,9 @@ def teams(offers: list[dict], games_per_season: int = 17) -> pd.DataFrame:
     out = df["p_sb"].isna() & df["p_conf"].isna()
     df.loc[out, ["p_make", "p_div", "p_conf", "p_sb"]] = 0.0
     df.loc[out, "source"] = "eliminated (no futures)"
-    clinched = df["p_make"].isna() & (df["p_conf"] > 0)
+    # books also drop the make-playoffs price while a team's game is live or the market is
+    # suspended; a losing team is not read as clinched (ARI 4-10 in the Dec 21 22:05 UTC pull)
+    clinched = df["p_make"].isna() & (df["p_conf"] > 0) & (df["W"] + 0.5 * df["T"] >= df["L"])
     df.loc[clinched, "p_make"] = 1.0
     df.loc[clinched, "source"] = "clinched (no make-playoffs price)"
     df[["p_sb", "p_conf"]] = df[["p_sb", "p_conf"]].fillna(0.0)

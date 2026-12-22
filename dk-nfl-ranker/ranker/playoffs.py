@@ -440,7 +440,10 @@ def inputs(full: pd.DataFrame, norm_meta: dict, priors: dict, data_dir: Path, no
     season, week = int(norm_meta["season"]), int(norm_meta["week"])
     warnings = [w for w in norm_meta.get("warnings", []) if "betting" not in w] + contest_warnings(contest)
     if offers is None:
-        offers, fut_info = futures.refresh(season, pc, priors.get("market", {}), data_dir)
+        offers, fut_info = futures.refresh(season, pc, priors.get("market", {}), data_dir,
+                                           games=norm_meta.get("games"))
+        if "rejected" in (fut_info.get("reused") or ""):
+            warnings.append(f"team futures: {fut_info['reused']}; using {fut_info['file']}")
     tdf = futures.teams(offers)
     seed = slate_seed(priors["sim"]["seed"], season, week, CONTEST, SLATE) if seed is None else seed
     S = int(pc.get("n_sims", 6000))
@@ -635,7 +638,7 @@ def build(full: pd.DataFrame, norm_meta: dict, priors: dict, tour: Tournament, o
 
 # Bump when a code change alters what a list is optimized for (objective, field, projections), so
 # the next build doesn't hold the last list against the change.
-MODEL_VERSION = 6
+MODEL_VERSION = 7
 
 
 def model_fp(priors: dict) -> str:

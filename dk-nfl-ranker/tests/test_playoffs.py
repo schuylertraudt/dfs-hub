@@ -275,3 +275,41 @@ def test_one_qb_per_team(teams):
     assert not (a & b).any()                                 # never both
     frac = (b.sum() / max(played.sum(), 1))
     assert 0.35 < frac < 0.6                                 # the backup plays about when the starter is out
+
+
+def _mid_game_pull(offers, losing, dropped):
+    """What books served on Dec 21 at 22:05 UTC: no make-playoffs price for some losing teams,
+    and no prices at all for teams in live games."""
+    ids = lambda o: {p.get("id") for p in o.get("participants", [])}
+    out = []
+    for o in offers:
+        if o.get("market_id") == 121 and ids(o) & set(losing + dropped):
+            continue
+        if o.get("market_id") in (118, 119, 120):
+            o = dict(o, selections=[s for s in o.get("selections", []) if s.get("participant") not in dropped])
+        out.append(o)
+    return out
+
+
+def test_futures_mid_game_pull_rejected(tmp_path, teams):
+    good = json.loads(FIX.read_text())["body"]
+    assert futures.check(good) == []
+    t = teams
+    nfc = t[t["conference"] == "NFC"]
+    losing = list(nfc.index[(nfc["W"] < nfc["L"]) & (nfc["p_conf"] > 0)][:5])
+    dropped = list(nfc.sort_values("p_sb").index[-3:-1])       # two priced contenders vanish
+    bad = _mid_game_pull(good, losing, dropped)
+    bt = futures.teams(bad)
+    assert not (bt.loc[losing, "source"] == "clinched (no make-playoffs price)").any()   # losing: not clinched
+    assert futures.check(bad, good)                                                     # contenders gone
+    # the server's case: the bad pull is newest on disk; it is skipped for the last good one
+    d = tmp_path / "futures"; d.mkdir()
+    (d / "a.json").write_text(json.dumps({"fetched_utc": "2026-12-20T12:00:00+00:00", "body": good}))
+    (d / "b.json").write_text(json.dumps({"fetched_utc": "2026-12-21T22:05:00+00:00", "body": bad,
+                                          "rejected": ["x"]}))
+    assert futures.latest(d)[0].name == "a.json"
+    # saved before this check existed (not marked): still skipped, compared with the pull before it
+    (d / "b.json").write_text(json.dumps({"fetched_utc": "2026-12-21T22:05:00+00:00", "body": bad}))
+    assert futures.latest(d)[0].name == "a.json"
+    # no fetch while games are under way
+    assert futures.busy([{"kickoff_ts": 1000}], 1000 + 3600) and not futures.busy([{"kickoff_ts": 1000}], 1000 + 6 * 3600)
