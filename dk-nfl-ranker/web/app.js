@@ -629,6 +629,7 @@ async function init() {
   let qt = null;
   $('#q').oninput = (e) => { st.q = e.target.value; clearTimeout(qt); qt = setTimeout(renderLive, 120); };
   $('#adpFile').onchange = (e) => uploadAdp(e.target.files[0]).finally(() => { e.target.value = ''; });
+  $('#dkCsv').onclick = () => downloadDkCsv().catch((e) => { $('#dkCsvWhy').textContent = 'Download failed: ' + e.message; });
   $('#copy').onclick = async () => {
     const txt = st.players.slice().sort((a, b) => a.pre_rank - b.pre_rank).filter((p) => st.posPre === 'ALL' || p.position === st.posPre)
       .map((p) => `${p.pre_rank}. ${p.name} ${p.position} ${p.team}`).join('\n');

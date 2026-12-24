@@ -23,7 +23,7 @@ def test_format():
     assert BR.scoring["bonuses"] == [{"stat": "pass_yds", "threshold": 300, "points": 3},
                                      {"stat": "rush_yds", "threshold": 100, "points": 3},
                                      {"stat": "rec_yds", "threshold": 100, "points": 3}]
-    assert BR.slates == ("main", "primetime") and 0 < BR.target_percentile < 1
+    assert BR.slates == ("main", "primetime", "friday", "saturday") and 0 < BR.target_percentile < 1
     assert not BR.verified
     assert BR.is_laminar()
 

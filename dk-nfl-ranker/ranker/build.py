@@ -99,16 +99,39 @@ def real_adp(pool: pd.DataFrame, slate, adp_file, model_adp: np.ndarray, warning
     return rank, val, rows, dk, info
 
 
+def sized_for_slate(contest, slate_id: str, pool: pd.DataFrame) -> tuple:
+    """(contest, note). The room size for this slate: `slate_overrides.<slate>.pod_size` in the
+    contest file when set, else the configured size capped to what the pool can fill. A room
+    drafts pod_size * rounds players and each roster needs its required positions, so a 2-game
+    slate (36 players, 5 QBs) cannot hold rooms of 6 x 7: at most 80% of the pool is drafted and
+    each drafter needs a player of each required position."""
+    ov = ((contest.raw.get("slate_overrides") or {}).get(slate_id) or {})
+    if ov.get("pod_size"):
+        n = int(ov["pod_size"])
+        return replace(contest, pod_size=n), (f"room size {n} (contest file, {slate_id})" if n != contest.pod_size else None)
+    counts = pool["position"].value_counts()
+    need = {q for sl in contest.slots if len(sl.eligible) == 1 for q in sl.eligible}
+    n = contest.pod_size
+    while n > 2 and (n * contest.rounds > 0.8 * len(pool) or any(counts.get(q, 0) < n for q in need)):
+        n -= 1
+    if n == contest.pod_size:
+        return contest, None
+    return replace(contest, pod_size=n), (f"{len(pool)} players on this slate: rooms of {n} instead of "
+                                          f"{contest.pod_size}; set slate_overrides.{slate_id}.pod_size in the "
+                                          f"contest file to DK's room size")
+
+
 def build_slate(full: pd.DataFrame, norm_meta: dict, contest, slate, priors: dict, seed: int,
                 prev_list_fn=None, log=None, adp_file=None) -> tuple:
     t0 = time.time()
     pool_idx = slate_players(full[full["position"].isin(contest.positions)], slate).index
     pool = prepare(full, pool_idx, contest.scoring, priors)
+    contest, size_note = sized_for_slate(contest, slate.id, pool)
     # published sims (live draft tab): correlated, so stacks count once you hold a teammate
     res = simulate(pool, contest.scoring, priors, seed=seed)
     P = res.points
     cfg = priors["autopick"]
-    warnings = list(norm_meta.get("warnings", [])) + contest_warnings(contest)
+    warnings = list(norm_meta.get("warnings", [])) + contest_warnings(contest) + ([size_note] if size_note else [])
     model_adp = field_adp(pool, P.mean(0), contest)
     real = real_adp(pool, slate, adp_file, model_adp, warnings)
     adp = real[0] if real else model_adp

@@ -58,14 +58,37 @@ def scheduled_runs_around(now_utc: datetime) -> list[datetime]:
     return sorted(out)
 
 
-def due_run(now_utc: datetime) -> datetime | None:
+LOCK_LEAD = timedelta(hours=2)
+
+
+def lock_runs(out_root: Path | None) -> list[datetime]:
+    """A run LOCK_LEAD before each published slate's lock (Friday and Saturday slates in holiday
+    weeks lock between the fixed runs). Playoff best ball locks weeks out: not included."""
+    try:
+        idx = json.loads((Path(out_root) / "index.json").read_text())
+    except (OSError, ValueError, TypeError):
+        return []
+    out = set()
+    for s in idx.get("slates", []):
+        if s.get("kind") == "playoffs" or not s.get("lock_ts"):
+            continue
+        r = datetime.fromtimestamp(int(s["lock_ts"]), ET) - LOCK_LEAD
+        out.add(r.replace(minute=r.minute - r.minute % 15, second=0, microsecond=0))
+    return sorted(out)
+
+
+def all_runs(now_utc: datetime, out_root: Path | None = None) -> list[datetime]:
+    return sorted(set(scheduled_runs_around(now_utc)) | set(lock_runs(out_root)))
+
+
+def due_run(now_utc: datetime, out_root: Path | None = None) -> datetime | None:
     """Most recent scheduled run with run <= now < run + WINDOW."""
-    hits = [r for r in scheduled_runs_around(now_utc) if r <= now_utc < r + WINDOW]
+    hits = [r for r in all_runs(now_utc, out_root) if r <= now_utc < r + WINDOW]
     return hits[-1] if hits else None
 
 
-def next_runs(now_utc: datetime, n: int = 5) -> list[datetime]:
-    return [r for r in scheduled_runs_around(now_utc) if r > now_utc][:n]
+def next_runs(now_utc: datetime, n: int = 5, out_root: Path | None = None) -> list[datetime]:
+    return [r for r in all_runs(now_utc, out_root) if r > now_utc][:n]
 
 
 def _load_state(path: Path) -> dict:
@@ -192,11 +215,11 @@ def main(argv=None) -> int:
     now = datetime.now(timezone.utc)
 
     if a.next:
-        for r in next_runs(now):
+        for r in next_runs(now, 8, a.out):
             print(r.strftime("%a %Y-%m-%d %H:%M %Z"))
         return 0
 
-    run = None if a.force else due_run(now)
+    run = None if a.force else due_run(now, a.out)
     if not a.force and run is None:
         return 0
     key = "manual" if a.force else run.isoformat()

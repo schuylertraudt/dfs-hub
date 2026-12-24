@@ -147,6 +147,8 @@ def run_group(job: dict) -> list[str]:
     base = json.loads((slate_dir / "players.json").read_text())
     ids = [int(p["id"]) for p in base]
     contest = load_contest(meta["contest"]["name"])
+    if meta["contest"].get("pod_size"):            # the room size this slate was built for
+        contest = replace(contest, pod_size=int(meta["contest"]["pod_size"]))
     priors = S.apply(job.get("priors") or load_priors(), {**S.defaults(), **c})
     full, _nm, _snap = ingest(from_snapshot=Path(meta["freshness"]["snapshot"]), priors=priors, write=False)
     # the build's pool order (full-table order), so the default projections reproduce its sims exactly

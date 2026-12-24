@@ -3,6 +3,8 @@
     main   - Sunday games kicking off 12:00-16:59 ET (DK's main-slate convention)
     sunday - every Sunday game
     primetime - night games kicking off 19:00 ET or later (TNF, SNF, MNF)
+    friday / saturday - every game on that day (holiday and late-season weeks); built only in
+                weeks that have one, without a warning otherwise
     full   - every game of the week
     game   - one slate per game (single-game / showdown)
     playoffs - the NFL playoffs (playoff best ball; built by ranker.playoffs, not here)
@@ -19,8 +21,10 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 ET = ZoneInfo("America/New_York")
-SLATES = {"main", "primetime", "sunday", "full", "game", "playoffs"}
-LABELS = {"main": "Main", "primetime": "Primetime", "sunday": "Sunday", "full": "Full week", "playoffs": "Playoffs"}
+SLATES = {"main", "primetime", "sunday", "friday", "saturday", "full", "game", "playoffs"}
+LABELS = {"main": "Main", "primetime": "Primetime", "sunday": "Sunday", "friday": "Friday", "saturday": "Saturday",
+          "full": "Full week", "playoffs": "Playoffs"}
+OPTIONAL = {"friday", "saturday"}      # most weeks have no such games: skip quietly
 
 
 @dataclass
@@ -49,6 +53,10 @@ def _in(kind: str, ts) -> bool:
         return True
     if kind == "sunday":
         return t.weekday() == 6
+    if kind == "friday":
+        return t.weekday() == 4
+    if kind == "saturday":
+        return t.weekday() == 5
     if kind == "main":
         return t.weekday() == 6 and 12 <= t.hour < 17
     if kind == "primetime":
@@ -77,7 +85,8 @@ def build_slates(games: list[dict], kinds) -> tuple[list[Slate], list[str]]:
             continue
         sel = g[g["kickoff_ts"].map(lambda ts: _in(kind, ts))]
         if sel.empty:
-            warnings.append(f"slate {kind}: no games")
+            if kind not in OPTIONAL:
+                warnings.append(f"slate {kind}: no games")
             continue
         n = len(sel) // 2
         out.append(Slate(kind, f"{LABELS[kind]} ({n} games)", frozenset(sel["team"]),
